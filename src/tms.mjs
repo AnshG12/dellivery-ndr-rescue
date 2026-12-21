@@ -109,6 +109,14 @@ export class TmsClient {
     return this.request(`/v1/shipments/${encodeURIComponent(awb)}`, credentials);
   }
 
+  async pincode(pin, credentials) {
+    const result = await this.request(`/v1/pincodes/${pin}`, credentials);
+    if (typeof result?.valid !== 'boolean' || typeof result?.serviceable !== 'boolean') {
+      throw new TmsError(502, true);
+    }
+    return result;
+  }
+
   apply(awb, action, body, operationKey, credentials, onAttempt) {
     return this.request(`/v1/shipments/${encodeURIComponent(awb)}/${action}`, {
       ...credentials, body, operationKey, onAttempt

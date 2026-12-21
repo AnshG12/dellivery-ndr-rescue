@@ -4,11 +4,13 @@ const statusLabels = {
   awaiting_confirmation: 'Needs confirmation',
   write_pending: 'TMS pending',
   scheduled: 'Scheduled',
+  address_updated: 'Address updated',
   opted_out: 'Opted out'
 };
 const reasonLabels = {
   CUSTOMER_NOT_REACHABLE: 'Customer unreachable',
-  FUTURE_DELIVERY_REQUESTED: 'Later delivery requested'
+  FUTURE_DELIVERY_REQUESTED: 'Later delivery requested',
+  ADDRESS_ISSUE: 'Address issue'
 };
 const istTime = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit'
@@ -25,8 +27,14 @@ function element(tag, className, text) {
   return node;
 }
 
-function badge(state) {
-  return element('span', state === 'write_pending' ? 'tag pending' : 'tag', statusLabels[state] ?? state);
+function badge(state, reason) {
+  const label = state === 'awaiting_details' && reason === 'ADDRESS_ISSUE' ? 'Needs address' : statusLabels[state] ?? state;
+  return element('span', state === 'write_pending' ? 'tag pending' : 'tag', label);
+}
+
+function chatStatus(state) {
+  if (state === 'write_pending') return 'Your request is saved. Waiting for the transport system to confirm the update.';
+  return state === 'opted_out' ? 'This chat is closed.' : '';
 }
 
 async function request(path, body) {
@@ -113,19 +121,18 @@ async function chat(token) {
       transcript.scrollTop = transcript.scrollHeight;
     }
     if (sameState) return;
-    state.replaceChildren(badge(data.state));
+    const address = data.reason === 'ADDRESS_ISSUE';
+    state.replaceChildren(badge(data.state, data.reason));
     choices.replaceChildren();
     form.hidden = data.state === 'opted_out';
-    status.textContent = data.state === 'write_pending'
-      ? 'Your request is saved. Waiting for the transport system to confirm the booking.'
-      : data.state === 'opted_out' ? 'This chat is closed.' : '';
-    if (data.state === 'awaiting_details') {
+    status.textContent = chatStatus(data.state);
+    if (data.state === 'awaiting_details' && !address) {
       const date = data.dates[1] ?? data.dates[0];
       if (date) shortcut(`${slotDay.format(new Date(`${date}T00:00:00Z`))} afternoon`, `${date} afternoon`);
     }
     if (data.state === 'awaiting_confirmation') {
-      shortcut('Confirm booking', 'Yes');
-      shortcut('Change slot', 'Change slot');
+      shortcut(address ? 'Confirm address' : 'Confirm booking', 'Yes');
+      shortcut(address ? 'Edit address' : 'Change slot', address ? 'Edit address' : 'Change slot');
     }
   }
 
@@ -139,8 +146,7 @@ async function chat(token) {
     try {
       const data = await request(`${path}/messages`, { text });
       input.value = '';
-      status.textContent = data.state === 'write_pending'
-        ? 'Your request is saved. Waiting for the transport system to confirm the booking.' : '';
+      status.textContent = chatStatus(data.state);
       render(data);
     } catch (error) {
       status.textContent = error.message;
@@ -186,7 +192,8 @@ async function ops() {
             <input id="awb" aria-label="Shipment AWB" placeholder="Shipment AWB" required>
             <button class="secondary" type="submit">Open case</button>
           </form>
-          <button id="demo" hidden type="button">Create demo case</button>
+          <button id="demo" hidden type="button">Reschedule demo</button>
+          <button id="address-demo" hidden type="button">Address demo</button>
         </div>
       </header>
       <p id="ops-status" class="status-message" role="status"></p>
@@ -208,6 +215,7 @@ async function ops() {
   const form = document.querySelector('#import');
   const awb = document.querySelector('#awb');
   const demo = document.querySelector('#demo');
+  const addressDemo = document.querySelector('#address-demo');
   let selected = new URLSearchParams(location.search).get('case');
   let displayedQueue;
   let displayedDetail;
@@ -230,7 +238,7 @@ async function ops() {
       button.type = 'button';
       button.setAttribute('aria-current', item.id === selected ? 'true' : 'false');
       info.append(element('strong', '', item.awb), element('span', 'subdued', reasonLabels[item.reason] ?? item.reason));
-      button.append(info, badge(item.state));
+      button.append(info, badge(item.state, item.reason));
       button.addEventListener('click', () => {
         select(item.id);
         showQueue(cases);
@@ -258,7 +266,7 @@ async function ops() {
     link.href = item.chat_path;
     link.target = '_blank';
     link.rel = 'noopener';
-    header.append(title, badge(item.state), link);
+    header.append(title, badge(item.state, item.reason), link);
     const list = element('ol', 'event-list');
     for (const entry of item.timeline) {
       const row = element('li');
@@ -285,6 +293,7 @@ async function ops() {
     const data = await request('/api/ops/cases');
     form.hidden = !data.can_start;
     demo.hidden = !data.can_seed;
+    addressDemo.hidden = !data.can_seed;
     if (!selected && data.cases.length) select(data.cases[0].id);
     showQueue(data.cases);
     await loadDetail();
@@ -294,6 +303,7 @@ async function ops() {
     if (creating) return;
     creating = true;
     demo.disabled = true;
+    addressDemo.disabled = true;
     form.querySelector('button').disabled = true;
     status.textContent = 'Opening shipment…';
     try {
@@ -308,10 +318,12 @@ async function ops() {
     } finally {
       creating = false;
       demo.disabled = false;
+      addressDemo.disabled = false;
       form.querySelector('button').disabled = false;
     }
   }
   demo.addEventListener('click', () => create('/api/ops/demo', {}));
+  addressDemo.addEventListener('click', () => create('/api/ops/demo', { reason_code: 'ADDRESS_ISSUE' }));
   form.addEventListener('submit', event => {
     event.preventDefault();
     create('/api/ops/cases', { awb: awb.value });

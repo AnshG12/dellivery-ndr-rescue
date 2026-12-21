@@ -13,9 +13,10 @@ const fixture = { awb: 'TEST-AWB', apiKey: 'test-tenant-key' };
 const clock = () => new Date('2026-12-21T11:00:00+05:30');
 const opsAuth = 'Basic ' + Buffer.from('test-operator:test-password').toString('base64');
 
-function mockTms({ dropFirst = false, failAcknowledgments = 0 } = {}) {
+function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, unavailablePin = null } = {}) {
   const writes = [];
   const effects = new Map();
+  const pinChecks = [];
   let dropped = false;
   let optedOut = false;
   const fetchImpl = async (url, options) => {
@@ -23,12 +24,18 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0 } = {}) {
     if (url.pathname === '/v1/ndr') {
       assert.equal(url.searchParams.get('awb'), fixture.awb);
       return Response.json({
-        data: [{ awb: fixture.awb, brand: 'Sandbox', ndr_id: 'NDR-1', reason_code: 'CUSTOMER_NOT_REACHABLE' }],
+        data: [{ awb: fixture.awb, brand: 'Sandbox', ndr_id: 'NDR-1', reason_code: address ? 'ADDRESS_ISSUE' : 'CUSTOMER_NOT_REACHABLE' }],
         next_page: null
       });
     }
+    if (url.pathname.startsWith('/v1/pincodes/')) {
+      const pin = url.pathname.split('/').at(-1);
+      pinChecks.push(pin);
+      if (pin === unavailablePin) return Response.json({}, { status: 500 });
+      return Response.json({ valid: true, serviceable: pin !== '999999' });
+    }
     assert.ok(url.pathname.startsWith('/v1/shipments/' + fixture.awb));
-    if (options.method === 'GET') return Response.json({ status: 'NDR', opted_out: optedOut });
+    if (options.method === 'GET') return Response.json({ status: 'NDR', opted_out: optedOut, address: { city: 'Mumbai' } });
     const operationKey = options.headers['idempotency-key'];
     assert.ok(operationKey);
     writes.push({ operationKey, payload: options.body, path: url.pathname });
@@ -37,7 +44,8 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0 } = {}) {
       return Response.json({ opted_out: true });
     }
 
-    const result = { status: 'REATTEMPT_SCHEDULED', next_attempt: JSON.parse(options.body) };
+    const result = address ? { status: 'NDR', address: JSON.parse(options.body) }
+      : { status: 'REATTEMPT_SCHEDULED', next_attempt: JSON.parse(options.body) };
     if (!effects.has(operationKey)) effects.set(operationKey, result);
     if (dropFirst && !dropped) {
       dropped = true;
@@ -46,7 +54,7 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0 } = {}) {
     if (failAcknowledgments-- > 0) return Response.json({}, { status: 500 });
     return Response.json(effects.get(operationKey));
   };
-  return { fetchImpl, writes, effects };
+  return { fetchImpl, writes, effects, pinChecks };
 }
 
 async function listen(t, mock, overrides = {}) {
@@ -137,6 +145,70 @@ test('ambiguous write survives a restart and resumes with original idempotency k
   assert.match(reply.data.messages[0].text, /scheduled/);
   assert.equal(mock.effects.size, 1);
   assert.equal(new Set(mock.writes.map(write => write.operationKey)).size, 1);
+});
+
+test('address eval rejects bad PINs, retains the other fields and updates once after confirmation', async t => {
+  const mock = mockTms({ address: true, dropFirst: true });
+  const { request, store } = await listen(t, mock);
+  const opened = await open(request);
+  assert.equal(opened.status, 200);
+  assert.deepEqual(Object.keys(opened.data).sort(), ['conversation_id', 'messages']);
+  assert.match(opened.data.messages[0].text, /house or flat number/);
+  const id = opened.data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const turn = async text => {
+    const result = await request(path, { text });
+    assert.equal(result.status, 200);
+    assert.deepEqual(Object.keys(result.data), ['messages']);
+    return result.data.messages[0].text;
+  };
+
+  assert.match(await turn('House 27, Private Test Lane'), /nearby landmark/);
+  assert.match(await turn('Yes'), /nearby landmark/);
+  assert.match(await turn('Near Test Park'), /six-digit/);
+  assert.match(await turn('40002'), /invalid/);
+  assert.deepEqual(mock.pinChecks, []);
+  assert.match(await turn('999999'), /unserviceable/);
+  assert.match(await turn('Yes'), /six-digit/);
+  assert.deepEqual(mock.writes, []);
+  const proposal = await turn('Sorry, it is 400021');
+  assert.match(proposal, /House 27, Private Test Lane, Test Park, Mumbai 400021/);
+  const opsBefore = await request(`/api/ops/cases/${id}`, undefined, opsAuth);
+  const token = opsBefore.data.chat_path.split('#')[1];
+  const chat = await request(`/api/chat/${token}`);
+  assert.equal(chat.data.messages.at(-1).text, proposal);
+  assert.equal(mock.writes.length, 0);
+  assert.match(await turn('Yes, correct'), /address has been updated/);
+  assert.match(await turn('Yes'), /address has been updated/);
+  assert.deepEqual(mock.pinChecks, ['999999', '400021']);
+  assert.equal(mock.writes.length, 2);
+  assert.deepEqual(mock.writes[0], mock.writes[1]);
+  assert.equal(mock.effects.size, 1);
+  assert.match(mock.writes[0].path, /\/address$/);
+  assert.deepEqual(JSON.parse(mock.writes[0].payload), {
+    line1: 'House 27, Private Test Lane', landmark: 'Test Park', city: 'Mumbai', pincode: '400021'
+  });
+  const ops = await request(`/api/ops/cases/${id}`, undefined, opsAuth);
+  assert.equal(ops.data.state, 'address_updated');
+  assert.equal(ops.data.timeline.filter(entry => entry.event === 'Address updated').length, 1);
+  assert.doesNotMatch(JSON.stringify(ops.data.timeline), /Private Test Lane|Test Park|400021/);
+  assert.doesNotMatch(store.get('SELECT payload FROM operations WHERE case_id = ?', id).payload, /Private Test Lane|Test Park|400021/);
+  assert.equal(store.addressDraft(id), null);
+});
+
+test('an unavailable PIN check invalidates the old confirmation and permits correction', async t => {
+  const mock = mockTms({ address: true, unavailablePin: '411021' });
+  const { request } = await listen(t, mock);
+  const id = (await open(request)).data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const turn = async text => (await request(path, { text })).data.messages[0].text;
+  assert.match(await turn('House 42 Test Lane, near Test Park, pincode 400021'), /400021/);
+  assert.match(await turn('Pincode 411021'), /couldn’t verify/);
+  assert.match(await turn('Yes'), /six-digit/);
+  assert.equal(mock.writes.length, 0);
+  assert.match(await turn('PIN 560038'), /560038/);
+  assert.match(await turn('Yes'), /address has been updated/);
+  assert.equal(JSON.parse(mock.writes[0].payload).pincode, '560038');
 });
 
 test('opt-out suppresses later turns and unknown text is never stored verbatim', async t => {

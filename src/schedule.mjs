@@ -33,10 +33,10 @@ export function readTurn(raw, now) {
   if (/^stop[.!\s]*$/.test(text) || /^(?:please )?(?:unsubscribe|stop (?:messaging|contacting) me)[.!\s]*$/.test(text)) {
     return { kind: 'stop' };
   }
-  if (/^(?:yes(?:,? (?:please|correct|that(?:'s| is) correct|book it|confirm))?|correct|confirm(?:ed| it| booking)?|book it|go ahead|ok(?:ay)?|sure|haan(?: sahi hai)?|हाँ(?:,? सही है)?|ஆம்(?:,? சரி)?)[.!\s]*$/u.test(text)) {
+  if (/^(?:yes(?:,? (?:please|correct|that(?:'s| is) correct|book it|confirm))?|correct|confirm(?:ed| it| booking| address)?|book it|go ahead|ok(?:ay)?|sure|haan(?:,? sahi hai)?|हाँ(?:,? सही है)?|ஆம்(?:,? சரி)?)[.!।\s]*$/u.test(text)) {
     return { kind: 'confirm' };
   }
-  if (/^(?:no|no thanks|change(?: it| slot)?|different slot|not correct|cancel (?:this|the) proposal)[.!\s]*$/.test(text)) {
+  if (/^(?:no|no thanks|change(?: it| slot| address)?|edit address|different slot|not correct|cancel (?:this|the) proposal)[.!\s]*$/.test(text)) {
     return { kind: 'change' };
   }
 

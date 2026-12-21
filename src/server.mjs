@@ -142,13 +142,18 @@ export function createApp({
         }
         if (method === 'POST' && path === '/api/ops/demo') {
           if (!seededDemo) throw new AppError(404, 'Demo shipment creation is disabled.');
+          const body = await readJson(request);
+          const reason = body.reason_code ?? 'CUSTOMER_NOT_REACHABLE';
+          if (!['CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE'].includes(reason)) {
+            throw new AppError(400, 'Choose a supported demo reason.');
+          }
           const scope = store.scopeFor(env.TMS_API_KEY);
           const event = await tms.request('/v1/sandbox/ndr', {
             key: env.TMS_API_KEY,
             scope,
             operationKey: randomUUID(),
             body: JSON.stringify({
-              reason_code: 'CUSTOMER_NOT_REACHABLE', language: 'en', customer_name: 'Demo customer'
+              reason_code: reason, language: 'en', customer_name: 'Demo customer'
             })
           });
           if (typeof event?.awb !== 'string') throw new TmsError(502, true);

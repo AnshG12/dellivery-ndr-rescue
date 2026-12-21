@@ -39,6 +39,10 @@ export class Store {
         text TEXT NOT NULL,
         time TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS address_drafts (
+        case_id TEXT PRIMARY KEY REFERENCES cases(id),
+        encrypted_draft TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS timeline (
         seq INTEGER PRIMARY KEY,
         case_id TEXT NOT NULL REFERENCES cases(id),
@@ -81,27 +85,33 @@ export class Store {
     return createHmac('sha256', this.key).update(key).digest('hex');
   }
 
+  #seal(value, context) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.key, iv);
+    cipher.setAAD(Buffer.from(context));
+    const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+    return [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64')).join('.');
+  }
+
+  #unseal(value, context) {
+    const [iv, tag, secret] = value.split('.').map(part => Buffer.from(part, 'base64'));
+    const decipher = createDecipheriv('aes-256-gcm', this.key, iv);
+    decipher.setAAD(Buffer.from(context));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(secret), decipher.final()]).toString('utf8');
+  }
+
   putCredential(key) {
     const scope = this.scopeFor(key);
     if (!this.get('SELECT 1 FROM credentials WHERE scope = ?', scope)) {
-      const iv = randomBytes(12);
-      const cipher = createCipheriv('aes-256-gcm', this.key, iv);
-      cipher.setAAD(Buffer.from(scope));
-      const encrypted = Buffer.concat([cipher.update(key, 'utf8'), cipher.final()]);
-      const secret = [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64')).join('.');
-      this.run('INSERT OR IGNORE INTO credentials VALUES (?, ?)', scope, secret);
+      this.run('INSERT OR IGNORE INTO credentials VALUES (?, ?)', scope, this.#seal(key, scope));
     }
     return scope;
   }
 
   credentials(scope) {
     const { encrypted_secret } = this.get('SELECT encrypted_secret FROM credentials WHERE scope = ?', scope);
-    const [iv, tag, secret] = encrypted_secret.split('.').map(part => Buffer.from(part, 'base64'));
-    const decipher = createDecipheriv('aes-256-gcm', this.key, iv);
-    decipher.setAAD(Buffer.from(scope));
-    decipher.setAuthTag(tag);
-    const key = Buffer.concat([decipher.update(secret), decipher.final()]).toString('utf8');
-    return { key, scope };
+    return { key: this.#unseal(encrypted_secret, scope), scope };
   }
 
   case(id) { return this.get('SELECT * FROM cases WHERE id = ?', id); }
@@ -132,12 +142,34 @@ export class Store {
     return this.all('SELECT actor, text, time FROM messages WHERE case_id = ? ORDER BY seq', id);
   }
 
+  addressDraft(id) {
+    const row = this.get('SELECT encrypted_draft FROM address_drafts WHERE case_id = ?', id);
+    return row ? JSON.parse(this.#unseal(row.encrypted_draft, `draft:${id}`)) : null;
+  }
+
+  saveAddressDraft(id, draft) {
+    this.run(`INSERT INTO address_drafts VALUES (?, ?)
+      ON CONFLICT(case_id) DO UPDATE SET encrypted_draft = excluded.encrypted_draft`,
+    id, this.#seal(JSON.stringify(draft), `draft:${id}`));
+  }
+
+  clearAddressDraft(id) {
+    this.run('DELETE FROM address_drafts WHERE case_id = ?', id);
+  }
+
   newOperation(caseId, action, payload) {
     const id = randomUUID();
     const now = Date.now();
+    const serialized = JSON.stringify(payload);
+    const value = action === 'address' ? this.#seal(serialized, `operation:${id}`) : serialized;
     this.run('INSERT INTO operations VALUES (?, ?, ?, ?, ?, ?, ?)',
-      id, caseId, action, JSON.stringify(payload), 'pending', now, now);
+      id, caseId, action, value, 'pending', now, now);
     return this.get('SELECT * FROM operations WHERE id = ?', id);
+  }
+
+  operationBody(operation) {
+    return operation.action === 'address'
+      ? this.#unseal(operation.payload, `operation:${operation.id}`) : operation.payload;
   }
 
   pending(id, action) {
