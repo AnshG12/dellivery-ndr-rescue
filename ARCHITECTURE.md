@@ -1,47 +1,53 @@
 # Architecture
 
-## Request flow
-
 ```mermaid
 flowchart LR
-    O[Ops console] -->|Open case by AWB| A[HTTP API]
-    E[Eval routes] -->|AWB and tenant key| A
-    C[Customer web chat] -->|Customer messages| A
-    A --> S[Conversation service]
-    S -->|Read NDR and shipment| T[Dellivery TMS]
-    S -->|Record confirmed proposal and operation| D[(SQLite)]
-    D --> R[Recovery loop]
-    S -->|Check PIN and submit confirmed update| T
-    R -->|Replay exact stored operation| T
-    S -->|Append messages and TMS result| D
-    A -->|Read case and live timeline| D
+    T[TMS sandbox] -->|Paginated NDRs| P[Poll and reconcile]
+    E[Eval hooks] --> A[HTTP API]
+    C[Customer web chat] <-->|Conversation| A
+    O[Authenticated ops console] <-->|Queue, ownership, replies| A
+    P --> S[Conversation service]
+    A --> S
+    S --> D[(SQLite)]
+    D --> W[Reminder and write recovery]
+    W --> S
+    S -->|Check PIN, apply confirmed operation| T
 ```
 
-Customer links use a capability token distinct from the eval conversation ID. The token lives in the URL fragment and is sent to the app’s customer-chat API. Ops routes require Basic authentication over HTTPS in a hosted environment. Eval routes use the explicit environment flag and store a server-side tenant reference after successful case lookup. Tenant credentials are encrypted at rest using Node’s standard cryptography library. The app sends credentials only to the configured TMS origin.
+The customer link uses a capability token distinct from the eval conversation ID. The token lives in the URL fragment until the browser sends its chat API request. Ops uses Basic authentication over HTTPS on a hosted instance. The eval flag gates the evaluator routes, and an encrypted tenant key reference supports later turns and recovery. Credentials go only to the configured TMS origin.
 
 ## Data model
 
 | Table | Purpose |
 | --- | --- |
-| `credentials` | Tenant-key fingerprint and encrypted TMS credential. Successful reads bind a case to its tenant. |
-| `cases` | AWB, NDR ID, tenant reference, customer-link token, state and current date/slot proposal. Tenant plus NDR ID is unique. |
-| `messages` | Ordered agent replies and normalized summaries of customer intent. Complete address readbacks are rendered transiently from protected drafts. |
-| `address_drafts` | Encrypted structured address and PIN validation state. Dropped after a successful write or opt-out. |
-| `timeline` | Ordered NDR, transcript, confirmation and TMS operation events independent of the current case state. |
-| `operations` | One durable ID, action, frozen payload, status and retry timing per confirmed operation. Address payloads are encrypted. |
+| `credentials` | Tenant-key fingerprint and encrypted TMS credential. |
+| `cases` | Unique tenant and NDR ID, AWB, brand, state, slot proposal and customer-link token. |
+| `case_controls` | Language, owner, proposed action, reminder deadlines, delivery status and tokenized contact identity. |
+| `suppressions` | Customer contact digests scoped to the tenant. Covers related shipments when the TMS supplies the same phone identity. |
+| `messages`, `private_messages` | Ordered safe summaries and templates. Customer replies during operator ownership are encrypted for the authenticated desk. |
+| `address_drafts` | Encrypted address, editable city and PIN validation status. Cleared after successful correction or opt-out. |
+| `operations` | Stable operation ID, action, frozen payload, status and retry timestamps. Address write bodies are encrypted at rest. |
+| `timeline` | Safe event details for ingestion, dialogue, ownership, reminders, retries and shipment outcomes. |
 
-`awaiting_details` → `awaiting_confirmation` → `write_pending` → `scheduled`. The service validates the date in IST when proposing and again when committing. A changed slot replaces the current proposal and requires fresh confirmation. A rejected write returns the case to slot collection. A confirmed opt-out changes the local status immediately and creates its own TMS write.
+## Conversation and writes
 
-The address flow follows the same states and ends in `address_updated`. It collects the house or flat number, address line, landmark and PIN. The city starts with the TMS shipment city and can be edited in chat. A replacement PIN invalidates prior confirmation. Only a six-digit PIN that the TMS marks valid and serviceable can reach confirmation. The corrected address is visible to the customer during review. The ops timeline records validation, confirmation and write status with no raw address values. The TMS address action leaves delivery disposition open.
+NDR reason sets the opening. Local intent and language rules identify an address update, slot, prepaid switch, return or exception. Locale-specific templates present the proposed action. Only explicit customer confirmation can create a delivery mutation. STOP suppresses contact locally and records a TMS opt-out. Refund, discount, free delivery, abuse and unrelated turns use reviewed copy. Brand policy can constrain actions or languages and hand restricted requests to ops.
 
-## TMS failure behavior
+The slot flow validates the date in IST and rejects Sundays. The address flow retains valid details when the PIN changes, checks syntax and TMS serviceability, and shows the exact draft only in the capability-scoped customer review. In the TMS, an address correction leaves the shipment in NDR. A prepaid switch initiates the official payment link and remains pending.
 
-The client follows `next_page` until exhausted, and shares a 24 requests/minute budget per tenant credential in a process. It honors `Retry-After`, retries transient errors with jitter, and records writes before calling the sandbox. The operation ID is also the TMS `Idempotency-Key`. The body and key survive process restarts. After a success, the case, timeline, operation and agent confirmation are updated in one transaction. The recovery loop replays recently pending operations. Ops can see confirmation pending before the sandbox acknowledges the update.
+Each confirmed write gets an immutable operation ID and body before network I/O. The ID is the TMS `Idempotency-Key` across retries, including after restart. Successful acknowledgments update the case and timeline transactionally. The client budgets up to 24 requests per minute per key, honors `Retry-After`, and retries transient failures with jitter. A recent unacknowledged operation can replay for 15 minutes. Older ambiguous actions need operator review.
 
-## Trade-offs and next hardening
+## Ingestion and ops
 
-- **Single app and SQLite.** This gives the pilot a persistent ledger without provisioning another service. Turn serialization and the rate limiter are per-process, so the deployment uses one replica. A multi-replica pilot needs cross-process claiming and rate coordination, for example PostgreSQL with durable job leases.
-- **Deterministic first milestone.** The supported booking intent is easy to inspect and runs without a model or provider key. It covers common English slot phrases and limited Hinglish input. Multilingual classification and reviewed script-specific replies are a later layer.
-- **AWB-based entry.** Ops and the evaluator explicitly start a case from the live feed. Background polling for new NDRs and a reminder worker belong in the next pilot slice.
-- **Short recovery horizon.** The app retries recent ambiguous writes and leaves unresolved status in the timeline. Before production, confirm the TMS key-retention window and add explicit reconciliation and operator handling of aged operations.
-- **Browser-based sandbox.** A link starts a self-contained chat. Real outbound delivery, contact suppression across shipments, authenticated business messaging and delivery receipts require a production channel and customer identity integration.
+The poll worker follows `next_page` through the open feed, deduplicates by tenant and NDR ID, and opens only cases inside the configured lookback. Newer NDRs can supersede an unconfirmed proposal for the same shipment. A pending TMS write is reviewed before another case can act on that AWB. The worker also reads shipment status for applied rescue actions and records delivered outcomes once verified. Coverage and throughput depend on the shared sandbox rate budget.
+
+A case with no customer response gets one durable reminder and transfers to ops after the handoff interval. Ownership is serialized with customer turns and reminder dispatch. Operator takeover pauses new automatic dialogue and opens approved replies. Customer messages received during takeover are visible in the restricted conversation panel. Earlier confirmed TMS operations can still settle, with their result visible to ops.
+
+The dashboard counts contacted and resolved shipments once per tenant and AWB. Resolved includes applied dispositions or opt-out. Verified rescue rate is delivered shipments after an intervention divided by contacted shipments. Median resolution is failed attempt to first applied disposition, with timing measured per NDR case. The rupee metric divides attributable configured spend by verified delivered rescues.
+
+## Trade-offs
+
+- **Single app and SQLite.** The deployment uses one replica for shared serialization, rate limiting and durable operations. A multi-replica rollout needs distributed leases and rate coordination.
+- **Deterministic language handling.** The current patterns cover the supplied conversations and supported slot formats. Review ambiguous and unseen local phrasing with desk operators before expanding rollout.
+- **Patient recovery of uncertain writes.** The operation ledger keeps the original request stable. Before production, confirm the upstream idempotency retention and how operators can correct a booked route.
+- **Web-chat pilot.** Contacted means the initial message was staged in the customer’s case. A production messaging provider supplies real outreach, delivery receipts and customer consent. Verified deliveries come from TMS status.

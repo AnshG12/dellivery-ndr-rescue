@@ -5,13 +5,19 @@ const statusLabels = {
   write_pending: 'TMS pending',
   scheduled: 'Scheduled',
   address_updated: 'Address updated',
+  prepaid_pending: 'Payment pending',
+  rto_confirmed: 'Return confirmed',
+  closed: 'Closed',
   opted_out: 'Opted out'
 };
 const reasonLabels = {
   CUSTOMER_NOT_REACHABLE: 'Customer unreachable',
   FUTURE_DELIVERY_REQUESTED: 'Later delivery requested',
-  ADDRESS_ISSUE: 'Address issue'
+  ADDRESS_ISSUE: 'Address issue',
+  COD_NOT_READY: 'COD not ready',
+  CUSTOMER_REFUSED: 'Delivery refused or disputed'
 };
+const confirmations = { reattempt: 'Confirm booking', address: 'Confirm address', 'payment-mode': 'Confirm prepaid', rto: 'Confirm return' };
 const istTime = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit'
 });
@@ -28,13 +34,15 @@ function element(tag, className, text) {
 }
 
 function badge(state, reason) {
-  const label = state === 'awaiting_details' && reason === 'ADDRESS_ISSUE' ? 'Needs address' : statusLabels[state] ?? state;
+  const label = state === 'awaiting_details' ? ({ ADDRESS_ISSUE: 'Needs address', COD_NOT_READY: 'Needs payment choice', CUSTOMER_REFUSED: 'Needs disposition' }[reason] ?? 'Needs slot') : statusLabels[state] ?? state;
   return element('span', state === 'write_pending' ? 'tag pending' : 'tag', label);
 }
 
-function chatStatus(state) {
+function chatStatus({ state, owner }) {
+  if (state === 'opted_out' || state === 'closed') return 'This chat is closed.';
+  if (owner === 'ops') return 'A Dellivery operator is handling this conversation.';
   if (state === 'write_pending') return 'Your request is saved. Waiting for the transport system to confirm the update.';
-  return state === 'opted_out' ? 'This chat is closed.' : '';
+  return '';
 }
 
 async function request(path, body) {
@@ -106,7 +114,8 @@ async function chat(token) {
 
   function render(data) {
     const sameMessages = JSON.stringify(data.messages) === JSON.stringify(snapshot?.messages);
-    const sameState = data.state === snapshot?.state && JSON.stringify(data.dates) === JSON.stringify(snapshot?.dates);
+    const sameState = data.state === snapshot?.state && data.owner === snapshot?.owner && data.pending_action === snapshot?.pending_action
+      && JSON.stringify(data.dates) === JSON.stringify(snapshot?.dates);
     snapshot = data;
     brand.textContent = data.brand + ' shipment';
     if (!sameMessages) {
@@ -125,14 +134,19 @@ async function chat(token) {
     state.replaceChildren(badge(data.state, data.reason));
     choices.replaceChildren();
     form.hidden = data.state === 'opted_out';
-    status.textContent = chatStatus(data.state);
+    status.textContent = chatStatus(data);
+    if (data.owner === 'ops') return;
+    if (data.state === 'awaiting_details' && data.reason === 'COD_NOT_READY') shortcut('Pay online', 'I want to pay online');
+    if (data.state === 'awaiting_details' && data.reason === 'CUSTOMER_REFUSED') shortcut('Return shipment', 'Return it');
     if (data.state === 'awaiting_details' && !address) {
       const date = data.dates[1] ?? data.dates[0];
       if (date) shortcut(`${slotDay.format(new Date(`${date}T00:00:00Z`))} afternoon`, `${date} afternoon`);
     }
     if (data.state === 'awaiting_confirmation') {
-      shortcut(address ? 'Confirm address' : 'Confirm booking', 'Yes');
-      shortcut(address ? 'Edit address' : 'Change slot', address ? 'Edit address' : 'Change slot');
+      const action = data.pending_action ?? (address ? 'address' : 'reattempt');
+      shortcut(confirmations[action], 'Yes');
+      const revise = action === 'address' ? 'Edit address' : action === 'reattempt' ? 'Change slot' : 'Change selection';
+      shortcut(revise, action === 'address' ? 'Edit address' : 'No');
     }
   }
 
@@ -146,7 +160,7 @@ async function chat(token) {
     try {
       const data = await request(`${path}/messages`, { text });
       input.value = '';
-      status.textContent = chatStatus(data.state);
+      status.textContent = chatStatus(data);
       render(data);
     } catch (error) {
       status.textContent = error.message;
@@ -194,12 +208,23 @@ async function ops() {
           </form>
           <button id="demo" hidden type="button">Reschedule demo</button>
           <button id="address-demo" hidden type="button">Address demo</button>
+          <button id="prepaid-demo" hidden type="button">Prepaid demo</button>
+          <button id="return-demo" hidden type="button">Return demo</button>
         </div>
       </header>
       <p id="ops-status" class="status-message" role="status"></p>
+      <dl id="metrics" class="metrics" aria-label="Pilot metrics"></dl>
       <div class="ops-grid">
         <section class="panel" aria-label="Shipment queue">
           <header class="panel-head"><h2>Shipment queue</h2><span id="count" class="subdued"></span></header>
+          <div class="filters">
+            <input id="search" type="search" aria-label="Search AWB or brand" placeholder="Search AWB or brand">
+            <select id="reason" aria-label="Filter by reason"><option value="">All reasons</option></select>
+            <select id="disposition" aria-label="Filter by status"><option value="">All statuses</option></select>
+            <select id="ownership" aria-label="Filter by ownership">
+              <option value="">All owners</option><option value="agent">Agent</option><option value="ops">Ops</option>
+            </select>
+          </div>
           <div id="queue"><p class="empty">Loading cases…</p></div>
         </section>
         <section class="panel" id="timeline" aria-label="Shipment timeline">
@@ -214,34 +239,48 @@ async function ops() {
   const status = document.querySelector('#ops-status');
   const form = document.querySelector('#import');
   const awb = document.querySelector('#awb');
-  const demo = document.querySelector('#demo');
-  const addressDemo = document.querySelector('#address-demo');
+  const demoButtons = {
+    '#demo': 'CUSTOMER_NOT_REACHABLE', '#address-demo': 'ADDRESS_ISSUE',
+    '#prepaid-demo': 'COD_NOT_READY', '#return-demo': 'CUSTOMER_REFUSED'
+  };
+  const search = document.querySelector('#search');
+  const reason = document.querySelector('#reason');
+  const disposition = document.querySelector('#disposition');
+  const ownership = document.querySelector('#ownership');
+  const metrics = document.querySelector('#metrics');
+  for (const [code, label] of Object.entries(reasonLabels)) reason.add(new Option(label, code));
+  for (const [code, label] of Object.entries(statusLabels)) disposition.add(new Option(code === 'awaiting_details' ? 'Needs details' : label, code));
+  let cases = [];
   let selected = new URLSearchParams(location.search).get('case');
   let displayedQueue;
   let displayedDetail;
   let creating = false;
 
-  function showQueue(cases) {
-    const key = JSON.stringify([selected, cases]);
+  function showQueue() {
+    const query = search.value.trim().toLowerCase();
+    const filtered = cases.filter(item => (!reason.value || reason.value === item.reason) && (!ownership.value || ownership.value === item.owner)
+      && (!disposition.value || disposition.value === item.state)
+      && (!query || item.awb.toLowerCase().includes(query) || item.brand.toLowerCase().includes(query)));
+    const key = JSON.stringify([selected, filtered]);
     if (displayedQueue === key) return;
     displayedQueue = key;
-    count.textContent = `${cases.length} ${cases.length === 1 ? 'case' : 'cases'}`;
-    if (cases.length === 0) {
-      queue.replaceChildren(element('p', 'empty', 'No shipments yet.'));
+    count.textContent = `${filtered.length} ${filtered.length === 1 ? 'case' : 'cases'}`;
+    if (filtered.length === 0) {
+      queue.replaceChildren(element('p', 'empty', cases.length ? 'No matching shipments.' : 'No shipments yet.'));
       return;
     }
     const list = element('ul', 'case-list');
-    for (const item of cases) {
+    for (const item of filtered) {
       const row = element('li');
       const button = element('button', 'case-row');
       const info = element('span');
       button.type = 'button';
       button.setAttribute('aria-current', item.id === selected ? 'true' : 'false');
-      info.append(element('strong', '', item.awb), element('span', 'subdued', reasonLabels[item.reason] ?? item.reason));
+      info.append(element('strong', '', item.awb), element('span', 'subdued', `${reasonLabels[item.reason] ?? item.reason} · ${item.owner === 'ops' ? 'Ops' : 'Agent'}`));
       button.append(info, badge(item.state, item.reason));
       button.addEventListener('click', () => {
         select(item.id);
-        showQueue(cases);
+        showQueue();
         loadDetail();
       });
       row.append(button);
@@ -267,6 +306,33 @@ async function ops() {
     link.target = '_blank';
     link.rel = 'noopener';
     header.append(title, badge(item.state, item.reason), link);
+    const controls = element('section', 'operator-controls');
+    controls.append(element('p', 'subdued', item.owner === 'ops' ? 'Owned by ops' : 'Owned by agent'));
+    if (item.state !== 'opted_out') {
+      const toggle = element('button', 'secondary', item.owner === 'ops' ? 'Resume agent' : 'Take over');
+      toggle.addEventListener('click', () => changeCase(item.id, 'ownership', { owner: item.owner === 'ops' ? 'agent' : 'ops' }));
+      controls.append(toggle);
+      if (item.owner === 'ops') {
+        const replies = element('select');
+        replies.setAttribute('aria-label', 'Operator reply');
+        for (const [template, label] of [['checking','I’m checking the shipment'],['chooseSlot','Ask for a slot'],['addressHelp','Ask for address details'],['thanks','Thank the customer']]) {
+          replies.add(new Option(label, template));
+        }
+        const send = element('button', '', 'Send reply');
+        send.addEventListener('click', () => changeCase(item.id, 'messages', { template: replies.value }));
+        controls.append(replies, send);
+      }
+    }
+    const dialogue = element('details', 'case-dialogue');
+    dialogue.append(element('summary', '', 'Conversation'));
+    const messages = element('ul');
+    for (const message of item.messages) {
+      const actor = message.actor === 'customer' ? 'Customer' : message.actor === 'operator' ? 'Operator' : 'Agent';
+      const row = element('li');
+      row.append(element('strong', '', actor), element('p', '', message.text));
+      messages.append(row);
+    }
+    dialogue.append(messages);
     const list = element('ol', 'event-list');
     for (const entry of item.timeline) {
       const row = element('li');
@@ -275,7 +341,22 @@ async function ops() {
       row.append(time, element('strong', '', entry.event), element('p', 'subdued', entry.detail));
       list.append(row);
     }
-    panel.replaceChildren(header, list);
+    panel.replaceChildren(header, controls, dialogue, list);
+  }
+
+  async function changeCase(id, route, body) {
+    if (creating) return;
+    creating = true;
+    try {
+      const updated = await request(`/api/ops/cases/${encodeURIComponent(id)}/${route}`, body);
+      if (id === selected) showDetail(updated);
+      status.textContent = '';
+      await refresh();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      creating = false;
+    }
   }
 
   async function loadDetail() {
@@ -292,18 +373,27 @@ async function ops() {
   async function refresh() {
     const data = await request('/api/ops/cases');
     form.hidden = !data.can_start;
-    demo.hidden = !data.can_seed;
-    addressDemo.hidden = !data.can_seed;
+    for (const selector of Object.keys(demoButtons)) document.querySelector(selector).hidden = !data.can_seed;
     if (!selected && data.cases.length) select(data.cases[0].id);
-    showQueue(data.cases);
+    cases = data.cases;
+    showQueue();
+    const totals = data.metrics;
+    const metricValues = [['Contacted', totals.contacted], ['Resolved', totals.resolved],
+      ['Verified rescue rate', `${totals.rescue_percent.toFixed(1)}%`],
+      ['Median resolution', totals.median_resolution_minutes === null ? '—' : `${Math.round(totals.median_resolution_minutes)} min`],
+      ['Cost per rescue', totals.cost_per_rescued_inr === null ? '—' : `₹${totals.cost_per_rescued_inr.toFixed(2)}`]];
+    metrics.replaceChildren(...metricValues.map(([label, value]) => {
+      const card = element('div');
+      card.append(element('dt', '', label), element('dd', '', value));
+      return card;
+    }));
     await loadDetail();
   }
 
   async function create(path, body) {
     if (creating) return;
     creating = true;
-    demo.disabled = true;
-    addressDemo.disabled = true;
+    for (const selector of Object.keys(demoButtons)) document.querySelector(selector).disabled = true;
     form.querySelector('button').disabled = true;
     status.textContent = 'Opening shipment…';
     try {
@@ -317,13 +407,17 @@ async function ops() {
       status.textContent = error.message;
     } finally {
       creating = false;
-      demo.disabled = false;
-      addressDemo.disabled = false;
+      for (const selector of Object.keys(demoButtons)) document.querySelector(selector).disabled = false;
       form.querySelector('button').disabled = false;
     }
   }
-  demo.addEventListener('click', () => create('/api/ops/demo', {}));
-  addressDemo.addEventListener('click', () => create('/api/ops/demo', { reason_code: 'ADDRESS_ISSUE' }));
+  for (const [selector, reasonCode] of Object.entries(demoButtons)) {
+    document.querySelector(selector).addEventListener('click', () => create('/api/ops/demo', { reason_code: reasonCode }));
+  }
+  search.addEventListener('input', showQueue);
+  reason.addEventListener('change', showQueue);
+  disposition.addEventListener('change', showQueue);
+  ownership.addEventListener('change', showQueue);
   form.addEventListener('submit', event => {
     event.preventDefault();
     create('/api/ops/cases', { awb: awb.value });

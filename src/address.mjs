@@ -76,8 +76,8 @@ export function addressCopy(language) {
 export function addressLanguage(text, current = 'en') {
   if (/\p{Script=Tamil}/u.test(text)) return 'ta';
   if (/\p{Script=Devanagari}/u.test(text)) return 'hi';
-  if (/\b(?:haan|galat|ke paas|ghar ka|sahi hai|pincode hai)\b/i.test(text)) return 'hinglish';
-  if (/\b(?:address is|full address|house number is|house no is|could you)\b/i.test(text)) return 'en';
+  if (/\b(?:haan|galat|ke paas|ghar ka|sahi hai|pincode hai|parso|chahiye|bhej do|nahi|karo|kaun jeeta|accha phone|pagal|bekaar|paise|karna hai|abhi|hoon|wapas)\b/i.test(text)) return 'hinglish';
+  if (/\b(?:address is|full address|house number is|house no is|could you|can you|can i|i (?:want|was|never)|tomorrow|send me|give me|please come)\b/i.test(text)) return 'en';
   return current;
 }
 

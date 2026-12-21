@@ -1,19 +1,19 @@
 # Dellivery NDR Rescue
 
-A five-day pilot to help customers recover failed cash-on-delivery shipments. The current build connects a live sandbox NDR to a WhatsApp-style web chat and ops timeline for re-attempts and address corrections.
+Pilot application for failed cash-on-delivery shipments. Dellivery’s TMS reports an NDR, the customer responds in a WhatsApp-style web chat, and the app writes the confirmed outcome back to the TMS. The ops desk can follow the timeline and take over.
 
-## Local setup
+## Setup
 
-Requirements are Node.js 22.16 or newer and access to the Dellivery TMS sandbox. The app has no npm dependencies.
+Requires Node.js 22.16 or newer. The app has no npm dependencies.
 
 1. Copy `.env.example` to `.env`.
-2. Generate a local encryption key and set `APP_ENCRYPTION_KEY` in `.env`. Keep that key stable for the lifetime of a database.
+2. Generate a private encryption key, set it as `APP_ENCRYPTION_KEY`, and keep it stable for the lifetime of the database.
    ```sh
    node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
    ```
-3. Set `OPS_USERNAME` and `OPS_PASSWORD` in `.env`. To create demo cases from the console, create a private sandbox tenant with `POST /v1/sandbox/tenants`, put its returned `api_key` in `TMS_API_KEY`, and set `ENABLE_SANDBOX_SEED=1`. To use the eval routes, set `ENABLE_EVAL_API=1`. Eval requests supply their own sandbox key.
-4. Run `npm start` and open [the local ops console](http://127.0.0.1:3000/ops).
-5. Select **Reschedule demo** or **Address demo**, or enter an existing eligible sandbox AWB. Open **Customer chat** from the case timeline. For rescheduling, choose a valid slot and confirm it. For an address correction, send the house or flat number and address line, landmark and pincode. An invalid or unserviceable PIN can be replaced on its own. Review the full address, including the city, then select **Confirm address**. The timeline shows the confirmation and TMS result.
+3. Set an operator username and password. Create a private tenant with `POST /v1/sandbox/tenants` and place the returned key in `TMS_API_KEY` for ops imports, demo creation and polling. Enable `ENABLE_SANDBOX_SEED=1` for the four ops demo buttons and `ENABLE_NDR_POLL=1` for background ingestion and delivery checks. The eval hooks accept their own tenant key with `ENABLE_EVAL_API=1`.
+4. Run `npm start` and open the [local ops console](http://127.0.0.1:3000/ops).
+5. Create a fresh sandbox demo or open an eligible AWB. Open the customer chat from the timeline, give the requested details and confirm. The timeline shows the approval, write attempts and TMS result. For the PIN exercise, send an example address with `999999` and then correct it to `400021` with city Mumbai.
 
 [Sandbox contract and tenant creation](https://d2fx6o52qv8n2b.cloudfront.net/)
 
@@ -21,52 +21,58 @@ Requirements are Node.js 22.16 or newer and access to the Dellivery TMS sandbox.
 
 | Surface | Access |
 | --- | --- |
-| Ops console | Username `operator` with the example configuration. Use the `OPS_PASSWORD` set privately for the running environment. The browser prompts for both. |
-| Customer chat | Use the shipment-specific chat link from ops. The link grants access to that shipment’s customer chat. A separate browser profile works without an ops session. |
-| Evaluator | With the flag enabled, call the documented routes with the sandbox key in the first request. No ops login is needed. |
+| Ops console | Username `operator` with the example configuration. Use the `OPS_PASSWORD` set privately for the running environment. |
+| Customer chat | Open the case-specific chat link in a fresh browser session. A chat link grants access to that case. |
+| Evaluator | Enable the flag and provide the sandbox key in the first JSON request. |
 
-Use unique credentials for each hosted demo and provide reviewer credentials privately. Never commit `.env`, tenant keys, the pilot archive, transcripts or a local database.
+Share reviewer credentials privately. Keep `.env`, tenant keys, customer fixtures and databases out of Git.
 
 ## Evaluator contract
 
-These exact paths are enabled with `ENABLE_EVAL_API=1`. POST JSON with `Content-Type: application/json`.
+Enable `ENABLE_EVAL_API=1` and POST JSON with `Content-Type: application/json`.
 
 | Route | Required request fields | Success response |
 | --- | --- | --- |
 | `POST /api/eval/conversations` | `awb`, `tms_api_key` | `{ "conversation_id": "…", "messages": [{ "text": "…" }] }` |
 | `POST /api/eval/conversations/{id}/messages` | `text` | `{ "messages": [{ "text": "…" }] }` |
 
-The first route reads the NDR from the caller’s sandbox tenant. The second waits for any TMS write triggered by the turn. An inconclusive TMS write returns HTTP 503. Retrying a recent pending operation resumes it using its stored `Idempotency-Key`.
+The first route reads the NDR under the supplied tenant key. The second waits for the turn’s TMS write. HTTP 503 indicates an inconclusive write. A recent pending operation reuses its stored `Idempotency-Key` on retry.
 
 ## Feature status
 
-| Feature | Status |
+| Area | What works |
 | --- | --- |
-| Reschedule for missed and deferred deliveries | Implemented, including IST day/slot validation, a proposed slot and explicit confirmation. |
-| Address correction | Implemented for address NDRs. Accepts details together or over multiple turns and checks PIN serviceability in TMS. Address prompts and confirmation support English, Hinglish, Hindi and Tamil. |
-| Sandbox client | Implemented pagination, retries with backoff and jitter, shared per-key rate limiting, idempotent writes and bounded recovery. Ingestion starts from a supplied AWB. |
-| Customer and ops web interfaces | Implemented scoped customer links, browser chat, protected ops queue and refreshing shipment timeline. |
-| Safety | Implemented shipment opt-out, credential encryption, normalized transcript summaries and fixed response copy. |
-| Remaining pilot scope | Periodic NDR ingestion, full language coverage for other flows, prepaid, RTO, reminders, human takeover, metrics, brand config and 300-fixture replay. |
+| Ingestion and TMS | Paginated NDR polling for fresh cases, shared per-key rate limiting, backoff, retry recovery and idempotent writes. |
+| Customer chat | Case-specific opening, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
+| Safety and escalation | STOP, polite abuse close, refusal handling, no refund/discount/free-delivery promises, one reminder followed by ops handoff. Agent transcripts use normalized summaries. |
+| Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
+| Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
+| Brand settings | Optional per-brand tone, languages and allowed actions in `BRAND_POLICIES`. |
+| Channel | Web-chat pilot and sandbox TMS. Public GitHub publication, a hosted URL, real customer messaging and voice calling are pending. |
 
-## Tests and deployment
+Reminder and handoff intervals default to 60 and 30 minutes. Shorter values can exercise the demo. `ENABLE_NDR_POLL` watches new NDRs for the configured tenant and reconciles delivery outcomes when the TMS exposes them. Set `PILOT_SPEND_INR` to attributable spend for the displayed cohort. The cost card is unavailable until both spend and a verified delivery are present.
 
-Run `npm test` to check the HTTP contract, eval flag, IST scheduling, address and pincode handling, duplicate/lost responses, restart recovery and opt-out. The tests use synthetic inputs and a TMS double. Live verification uses disposable tenants and reads back the authoritative shipment address or slot and timeline.
+## Verify
 
-Milestone 1 passed both eval routes and a browser walk-through with separate Chrome incognito contexts for ops and the customer. Each live test produced exactly one `REATTEMPT_SCHEDULED` entry on its sandbox shipment. The browser test also verified the refreshed ops timeline.
+Run the automated regression suite.
 
-The address milestone passed the same eval routes after rejecting a malformed PIN and a valid-format unserviceable PIN. The eval and incognito browser flows each produced exactly one `ADDRESS_UPDATED` event on a separate live shipment. The shipment stayed in `NDR` after the address change.
+```sh
+npm test
+npm run eval -- /path/to/sample_conversations.jsonl
+```
 
-All 55 address conversations in the pilot pack matched the expected outcome and address fields through the HTTP eval hooks with a TMS double. That includes all 11 initial malformed-PIN cases.
+The fixture replay uses the exact HTTP evaluation routes, a controllable clock, and a TMS double. All 300 pilot conversations matched their supplied outcomes, including 21 no-reply handoffs and 11 invalid-PIN recoveries. The pack stays outside Git. This measures supplied fixtures, which include repeated phrasings.
 
-The included Dockerfile starts one app instance. Give it runtime env vars, set `HOST=0.0.0.0`, and mount persistent storage where `DB_PATH` points. Keep the encryption key stable across restarts. Configure HTTPS at the host and use `GET /healthz` for health checks. Use one replica with this SQLite build.
+Live checks used disposable sandbox shipments. Reschedule and address each produced one timeline entry per shipment. Hindi prepaid registered a payment-link request with status `PREPAID_PENDING`. Tamil refusal registered a single `RTO_CONFIRMED`. Fresh Chrome incognito flows exercised operator takeover, a human reply and STOP, alongside the earlier slot and address demos.
 
-On the hosted URL, verify a fresh incognito session can load the customer link, complete a booking and see the confirmation. Verify ops sign-in and the timeline from that same URL, then smoke-test both eval routes against a separate sandbox shipment. The public repository and hosted URL are publication steps for the pilot.
+## Deploy
+
+Build the included Dockerfile on a container host. Run one instance with `HOST=0.0.0.0`, HTTPS at the host, a persistent writable volume at `DB_PATH`, stable `APP_ENCRYPTION_KEY`, and secret values stored in the host’s environment settings. Use `GET /healthz` for health checks. After deployment verify the public URL in an incognito window, sign in to ops, open a fresh chat link, and run both eval hooks against a separate live sandbox shipment. Keep the eval flag disabled outside the intended evaluation deployment.
 
 ## AI usage log
 
-- **Discovery and planning.** Codex summarized the provided files, profiled 2,000 events and 300 conversation fixtures, and probed sandbox behavior on synthetic shipments.
-- **Milestone 1 implementation.** Codex drafted the client, slot flow, interfaces, tests and docs, then ran HTTP and sandbox verification. The current application uses deterministic parsing and response templates. Customer text and shipment data are never sent to a model.
-- **Address correction.** Codex implemented local field extraction, PIN validation and confirmation, then exercised address fixtures and verified exact write-back through the eval hooks and incognito web chat.
+- **Discovery.** Codex summarized the client materials, profiled 2,000 events and 300 conversations, and probed sandbox responses on synthetic shipments.
+- **Implementation.** Codex implemented the TMS integration, conversation rules, browser interfaces, tests and docs. The runtime uses local deterministic parsing and responses. Customer content stays out of third-party model calls.
+- **Verification.** Codex ran automated regressions, the full offline fixture replay, and live sandbox and incognito checks. The live checks used synthetic shipments.
 
 [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md) · [Research](docs/research.md)

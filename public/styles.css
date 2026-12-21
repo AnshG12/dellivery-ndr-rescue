@@ -94,3 +94,20 @@ h2 { font-size: 1.2rem; line-height: 1.3; letter-spacing: -.026em; }
   .chat-body { min-height: 270px; }
   .ops-actions, .ops-import { max-width: 100%; width: 100%; }
 }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px; margin: 22px 0 0; }
+.metrics div { background: white; border: 1px solid var(--line); border-radius: 12px; padding: 14px 17px; }
+.metrics dt { color: var(--muted); font-size: .84rem; }
+.metrics dd { margin: .28rem 0 0; font-weight: 750; font-size: 1.45rem; letter-spacing: -.035em; }
+.filters, .operator-controls { padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; border-bottom: 1px solid var(--line); }
+.filters input { width: 100%; }
+.filters input, select { font: inherit; border: 1px solid var(--line); border-radius: 7px; padding: .45rem .6rem; background: white; color: var(--ink); }
+.operator-controls button { font-size: .83rem; padding: .48rem .65rem; }
+.operator-controls p { margin-right: auto; }
+.case-dialogue { margin: 0; padding: 12px 21px; border-bottom: 1px solid var(--line); }
+.case-dialogue summary { cursor: pointer; font-weight: 650; font-size: .88rem; }
+.case-dialogue ul { margin: 12px 0 0; padding: 0; list-style: none; max-height: 300px; overflow: auto; }
+.case-dialogue li + li { margin-top: .75rem; }
+.case-dialogue p { font-size: .87rem; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .metrics { grid-template-columns: repeat(2, 1fr); }
+}

@@ -7,13 +7,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createApp } from '../src/server.mjs';
 import { readTurn, validDate } from '../src/schedule.mjs';
+import { TmsClient } from '../src/tms.mjs';
+import { ndrPoller } from '../src/worker.mjs';
 
 const startPath = '/api/eval/conversations';
 const fixture = { awb: 'TEST-AWB', apiKey: 'test-tenant-key' };
 const clock = () => new Date('2026-12-21T11:00:00+05:30');
 const opsAuth = 'Basic ' + Buffer.from('test-operator:test-password').toString('base64');
 
-function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, unavailablePin = null } = {}) {
+function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, unavailablePin = null, reason } = {}) {
   const writes = [];
   const effects = new Map();
   const pinChecks = [];
@@ -24,7 +26,7 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
     if (url.pathname === '/v1/ndr') {
       assert.equal(url.searchParams.get('awb'), fixture.awb);
       return Response.json({
-        data: [{ awb: fixture.awb, brand: 'Sandbox', ndr_id: 'NDR-1', reason_code: address ? 'ADDRESS_ISSUE' : 'CUSTOMER_NOT_REACHABLE' }],
+        data: [{ awb: fixture.awb, brand: 'Sandbox', ndr_id: 'NDR-1', reason_code: reason ?? (address ? 'ADDRESS_ISSUE' : 'CUSTOMER_NOT_REACHABLE') }],
         next_page: null
       });
     }
@@ -44,8 +46,14 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
       return Response.json({ opted_out: true });
     }
 
-    const result = address ? { status: 'NDR', address: JSON.parse(options.body) }
-      : { status: 'REATTEMPT_SCHEDULED', next_attempt: JSON.parse(options.body) };
+    const action = url.pathname.split('/').at(-1);
+    const payload = JSON.parse(options.body);
+    const result = {
+      address: { status: 'NDR', address: payload },
+      reattempt: { status: 'REATTEMPT_SCHEDULED', next_attempt: payload },
+      'payment-mode': { status: 'NDR', payment_mode: 'PREPAID_PENDING' },
+      rto: { status: 'RTO_CONFIRMED' }
+    }[action];
     if (!effects.has(operationKey)) effects.set(operationKey, result);
     if (dropFirst && !dropped) {
       dropped = true;
@@ -57,9 +65,9 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
   return { fetchImpl, writes, effects, pinChecks };
 }
 
-async function listen(t, mock, overrides = {}) {
-  const { server, store } = createApp({
-    clock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0,
+async function listen(t, mock, overrides = {}, testClock = clock) {
+  const { server, store, conversations } = createApp({
+    clock: testClock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0,
     env: {
       ENABLE_EVAL_API: '1', DB_PATH: ':memory:', APP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
       OPS_USERNAME: 'test-operator', OPS_PASSWORD: 'test-password', ...overrides
@@ -89,7 +97,7 @@ async function listen(t, mock, overrides = {}) {
     });
     return { status: response.status, data: await response.json() };
   };
-  return { request, close: closeOnce, store };
+  return { request, close: closeOnce, store, conversations };
 }
 
 const open = request => request(startPath, { awb: fixture.awb, tms_api_key: fixture.apiKey });
@@ -240,4 +248,139 @@ test('Sunday, out-of-window and ambiguous slot text', () => {
   assert.equal(validDate('2026-12-30', saturday), false);
   assert.deepEqual(readTurn('not tomorrow morning', saturday), { kind: 'unclear' });
   assert.deepEqual(readTurn('Tomorrow morning or evening', saturday), { kind: 'unclear' });
+});
+
+test('prepaid and disputed-order returns await consent and dedupe TMS writes', async t => {
+  for (const [reason, requestText, pathSuffix, payload, reply] of [
+    ['COD_NOT_READY', 'Can I pay online instead?', 'payment-mode', { mode: 'prepaid' }, /Payment is pending/],
+    ['CUSTOMER_REFUSED', 'I never ordered this. Cancel it.', 'rto', { reason: 'customer_disputed_order' }, /return to the seller is confirmed/]
+  ]) {
+    const mock = mockTms({ reason, dropFirst: true });
+    const { request } = await listen(t, mock);
+    const id = (await open(request)).data.conversation_id;
+    const path = `${startPath}/${id}/messages`;
+    assert.match((await request(path, { text: requestText })).data.messages[0].text, /Reply “yes”/);
+    assert.equal(mock.writes.length, 0);
+    assert.match((await request(path, { text: 'Yes, correct' })).data.messages[0].text, reply);
+    assert.match((await request(path, { text: 'Yes' })).data.messages[0].text, reply);
+    assert.equal(mock.effects.size, 1);
+    assert.equal(mock.writes.length, 2);
+    assert.deepEqual(mock.writes[0], mock.writes[1]);
+    assert.ok(mock.writes[0].path.endsWith('/' + pathSuffix));
+    assert.deepEqual(JSON.parse(mock.writes[0].payload), payload);
+  }
+});
+
+test('no reply sends one reminder, hands to ops, and STOP fences operator replies', async t => {
+  let now = clock().getTime();
+  const mock = mockTms();
+  const { request, conversations, store } = await listen(t, mock, {}, () => new Date(now));
+  const id = (await open(request)).data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const ops = `/api/ops/cases/${id}`;
+  now += 60 * 60_000;
+  await conversations.processReminders();
+  await conversations.processReminders();
+  now += 30 * 60_000;
+  await conversations.processReminders();
+  assert.equal(store.timeline(id).filter(item => item.event === 'Reminder sent').length, 1);
+  assert.equal((await request(ops, undefined, opsAuth)).data.owner, 'ops');
+
+  const privateText = 'Please call me on 1234567890.';
+  assert.deepEqual((await request(path, { text: privateText })).data, { messages: [] });
+  const detail = (await request(ops, undefined, opsAuth)).data;
+  assert.equal(detail.messages.at(-1).text, privateText);
+  assert.doesNotMatch(JSON.stringify(detail.timeline), /1234567890/);
+  assert.equal(mock.writes.length, 0);
+  assert.equal((await request(ops + '/messages', { template: 'checking' }, opsAuth)).data.messages.at(-1).actor, 'operator');
+
+  await request(path, {text: 'STOP'});
+  assert.equal((await request(ops + '/messages', { template: 'thanks' }, opsAuth)).status, 409);
+  assert.equal((await request(ops + '/ownership', { owner: 'agent' }, opsAuth)).status, 409);
+  assert.equal(mock.writes.length, 1);
+});
+
+test('brand policy sends disabled actions to ops before making a TMS write', async t => {
+  const mock = mockTms({ reason: 'COD_NOT_READY' });
+  const { request } = await listen(t, mock, { BRAND_POLICIES: JSON.stringify({ Sandbox: { actions: ['reattempt'] } }) });
+  const id = (await open(request)).data.conversation_id;
+  const turn = `${startPath}/${id}/messages`;
+  assert.match((await request(turn, { text: 'I want to pay online' })).data.messages[0].text, /operator/);
+  assert.deepEqual((await request(turn, { text: 'Yes' })).data.messages, []);
+  assert.equal(mock.writes.length, 0);
+  assert.equal((await request(`/api/ops/cases/${id}`, undefined, opsAuth)).data.owner, 'ops');
+});
+
+test('polling crosses pages, ignores stale fixtures, deduplicates and verifies a delivery for metrics', async t => {
+  let delivered = false;
+  const fresh = { awb: fixture.awb, ndr_id: 'fresh', attempted_at: clock().toISOString(), brand: 'Sandbox', reason_code: 'CUSTOMER_NOT_REACHABLE' };
+  const queries = [];
+  const fetchImpl = async (url, options) => {
+    if (url.pathname === '/v1/ndr') {
+      if (url.searchParams.has('awb')) return Response.json({ data: [fresh], next_page: null });
+      queries.push(url.searchParams.get('page'));
+      if (url.searchParams.get('page') === '1') {
+        return Response.json({ data: [{ ...fresh, awb: 'OLD', ndr_id: 'old', attempted_at: '2026-01-01' }], next_page: 2 });
+      }
+      return Response.json({ data: [fresh], next_page: null });
+    }
+    assert.equal(url.pathname.startsWith('/v1/shipments/' + fixture.awb), true);
+    if (options.method === 'POST') return Response.json({ status: 'REATTEMPT_SCHEDULED', next_attempt: JSON.parse(options.body) });
+    return Response.json({ status: delivered ? 'DELIVERED' : 'NDR' });
+  };
+  const { request, store, conversations } = await listen(t, { fetchImpl }, { PILOT_SPEND_INR: '7.50' });
+  const poll = ndrPoller({ store, conversations, tms: new TmsClient('https://sandbox.example', { fetchImpl }), key: fixture.apiKey, clock, lookbackMinutes: 30 });
+  await poll();
+  assert.equal(store.recentCases().length, 0);
+  await poll();
+  assert.deepEqual(queries, ['1', '2']);
+  const [item] = store.recentCases();
+  assert.equal(item.awb, fixture.awb);
+  const id = (await open(request)).data.conversation_id;
+  assert.equal(item.id, id);
+  await request(`${startPath}/${id}/messages`, { text: 'Tomorrow afternoon' });
+  await request(`${startPath}/${id}/messages`, { text: 'Yes' });
+  delivered = true;
+  for (let i = 0; i < 4; i++) await poll();
+  const { metrics, cases } = (await request('/api/ops/cases', undefined, opsAuth)).data;
+  assert.equal(cases.length, 1);
+  assert.equal(metrics.contacted, 1);
+  assert.equal(metrics.resolved, 1);
+  assert.equal(metrics.rescued, 1);
+  assert.equal(metrics.rescue_percent, 100);
+  assert.equal(metrics.cost_per_rescued_inr, 7.5);
+  assert.equal(store.timeline(id).filter(item => item.event === 'Delivery verified').length, 1);
+});
+
+test('a newer NDR for the same shipment supersedes an unconfirmed proposal', async t => {
+  let nextAttempt = false;
+  const writes = [];
+  const fetchImpl = async (url, options) => {
+    if (url.pathname === '/v1/ndr') {
+      const event = {
+        awb: fixture.awb, ndr_id: nextAttempt ? 'later' : 'earlier',
+        attempted_at: nextAttempt ? '2026-12-21T05:00:00Z' : '2026-12-21T04:00:00Z',
+        brand: 'Sandbox', reason_code: 'CUSTOMER_NOT_REACHABLE'
+      };
+      return Response.json({ data: [event], next_page: null });
+    }
+    if (options.method === 'GET') return Response.json({ status: 'NDR' });
+    const payload = JSON.parse(options.body);
+    writes.push(payload);
+    return Response.json({ status: 'REATTEMPT_SCHEDULED', next_attempt: payload });
+  };
+  const { request, store } = await listen(t, { fetchImpl });
+  const first = (await open(request)).data.conversation_id;
+  const turn = (id, text) => request(`${startPath}/${id}/messages`, { text });
+  await turn(first, 'Tomorrow morning');
+  nextAttempt = true;
+  const later = (await open(request)).data.conversation_id;
+  assert.notEqual(later, first);
+  assert.equal(store.case(first).state, 'closed');
+  assert.deepEqual((await turn(first, 'Yes')).data.messages, []);
+  await turn(later, 'Tomorrow afternoon');
+  await turn(later, 'Yes');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].slot, 'afternoon');
+  assert.equal(store.metrics().contacted, 1);
 });

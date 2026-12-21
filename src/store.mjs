@@ -43,6 +43,25 @@ export class Store {
         case_id TEXT PRIMARY KEY REFERENCES cases(id),
         encrypted_draft TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS case_controls (
+        case_id TEXT PRIMARY KEY REFERENCES cases(id),
+        language TEXT NOT NULL DEFAULT 'en',
+        owner TEXT NOT NULL DEFAULT 'agent',
+        pending_action TEXT,
+        rto_reason TEXT,
+        contact_key TEXT,
+        attempted_ms INTEGER,
+        reminder_at INTEGER,
+        handoff_at INTEGER,
+        payment_mode TEXT,
+        delivery_status TEXT,
+        checked_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS suppressions (contact_key TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS private_messages (
+        seq INTEGER PRIMARY KEY REFERENCES messages(seq),
+        encrypted_text TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS timeline (
         seq INTEGER PRIMARY KEY,
         case_id TEXT NOT NULL REFERENCES cases(id),
@@ -60,8 +79,11 @@ export class Store {
         retry_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS messages_case ON messages(case_id, seq);
+      CREATE INDEX IF NOT EXISTS cases_shipment ON cases(scope, awb);
       CREATE INDEX IF NOT EXISTS timeline_case ON timeline(case_id, seq);
       CREATE INDEX IF NOT EXISTS operations_pending ON operations(status, retry_at);
+      CREATE INDEX IF NOT EXISTS controls_reminders ON case_controls(reminder_at, handoff_at);
+      INSERT OR IGNORE INTO case_controls(case_id) SELECT id FROM cases;
     `);
   }
 
@@ -114,17 +136,33 @@ export class Store {
     return { key: this.#unseal(encrypted_secret, scope), scope };
   }
 
-  case(id) { return this.get('SELECT * FROM cases WHERE id = ?', id); }
-  byChatToken(token) { return this.get('SELECT * FROM cases WHERE chat_token = ?', token); }
-  byNdr(scope, ndrId) { return this.get('SELECT * FROM cases WHERE scope = ? AND ndr_id = ?', scope, ndrId); }
+  case(id) { return this.get('SELECT * FROM cases JOIN case_controls ON case_id = id WHERE id = ?', id); }
+  byChatToken(token) { return this.get('SELECT * FROM cases JOIN case_controls ON case_id = id WHERE chat_token = ?', token); }
+  byNdr(scope, ndrId) { return this.get('SELECT * FROM cases JOIN case_controls ON case_id = id WHERE scope = ? AND ndr_id = ?', scope, ndrId); }
 
-  createCase(scope, ndr) {
+  activeShipment(scope, awb) {
+    return this.all(`SELECT id, state, attempted_ms FROM cases JOIN case_controls ON case_id = id
+      WHERE scope = ? AND awb = ? AND state IN ('awaiting_details', 'awaiting_confirmation', 'write_pending')`, scope, awb);
+  }
+
+  createCase(scope, ndr, { language, attempted, reminder, handoff, paymentMode }) {
     const id = randomUUID();
     this.run(`INSERT INTO cases
       (id, chat_token, scope, ndr_id, awb, brand, reason, state, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'awaiting_details', ?)`,
     id, randomBytes(24).toString('base64url'), scope, ndr.ndr_id, ndr.awb, ndr.brand, ndr.reason_code, new Date().toISOString());
+    this.run('INSERT INTO case_controls(case_id, language, contact_key, attempted_ms, reminder_at, handoff_at, payment_mode) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id, language, this.contactKey(scope, ndr.customer), attempted, reminder, handoff, paymentMode);
     return this.case(id);
+  }
+
+  contactKey(scope, customer) {
+    const digits = String(customer?.phone ?? '').replace(/\D/g, '');
+    return digits.length >= 10 ? this.scopeFor(`contact:${scope}:${digits.slice(-10)}`) : null;
+  }
+
+  suppressed(contactKey) {
+    return Boolean(contactKey && this.get('SELECT 1 FROM suppressions WHERE contact_key = ?', contactKey));
   }
 
   event(caseId, event, detail) {
@@ -133,13 +171,24 @@ export class Store {
   }
 
   message(caseId, actor, text) {
-    this.run('INSERT INTO messages (case_id, actor, text, time) VALUES (?, ?, ?, ?)',
+    const result = this.run('INSERT INTO messages (case_id, actor, text, time) VALUES (?, ?, ?, ?)',
       caseId, actor, text, new Date().toISOString());
-    this.event(caseId, actor === 'agent' ? 'Agent message' : 'Customer message', text);
+    this.event(caseId, actor === 'agent' ? 'Agent message' : actor === 'operator' ? 'Operator message' : 'Customer message', text);
+    return result.lastInsertRowid;
   }
 
   messages(id) {
     return this.all('SELECT actor, text, time FROM messages WHERE case_id = ? ORDER BY seq', id);
+  }
+
+  customerTurn(id, raw) {
+    const seq = this.message(id, 'customer', 'Replied to the operator.');
+    this.run('INSERT INTO private_messages VALUES (?, ?)', seq, this.#seal(raw, `turn:${seq}`));
+  }
+
+  operatorMessages(id) {
+    return this.all('SELECT seq, actor, text, time, encrypted_text FROM messages LEFT JOIN private_messages USING(seq) WHERE case_id = ? ORDER BY seq', id)
+      .map(({ seq, actor, text, time, encrypted_text }) => ({ actor, text: encrypted_text ? this.#unseal(encrypted_text, `turn:${seq}`) : text, time }));
   }
 
   addressDraft(id) {
@@ -182,8 +231,37 @@ export class Store {
   }
 
   recentCases() {
-    return this.all(`SELECT id, awb, brand, reason, state, created_at, proposed_date, proposed_slot
-      FROM cases ORDER BY created_at DESC LIMIT 100`);
+    return this.all(`SELECT id, awb, brand, reason, CASE WHEN suppressions.contact_key IS NULL THEN state ELSE 'opted_out' END state,
+      created_at, proposed_date, proposed_slot, owner, language, delivery_status
+      FROM cases JOIN case_controls ON case_id = id LEFT JOIN suppressions ON suppressions.contact_key = case_controls.contact_key
+      ORDER BY owner = 'ops' DESC, created_at DESC LIMIT 500`);
+  }
+
+  dueContacts(now) {
+    return this.all(`SELECT id FROM cases JOIN case_controls ON case_id = id
+      WHERE owner = 'agent' AND state = 'awaiting_details' AND (reminder_at <= ? OR handoff_at <= ?) LIMIT 40`, now, now);
+  }
+
+  metrics() {
+    const { contacted, resolved, rescued } = this.get(`SELECT COUNT(*) contacted,
+      COALESCE(SUM(resolved),0) resolved, COALESCE(SUM(rescued),0) rescued FROM (
+        SELECT MAX(state IN ('scheduled','address_updated','prepaid_pending','rto_confirmed','opted_out')) resolved,
+          MAX(COALESCE(delivery_status, '') = 'DELIVERED' AND state IN ('scheduled','address_updated','prepaid_pending')) rescued
+        FROM cases JOIN case_controls ON case_id = id GROUP BY scope, awb
+      )`);
+    const durations = this.all(`SELECT (unixepoch(MIN(t.time))*1000 - COALESCE(c.attempted_ms, unixepoch(s.created_at)*1000))/60000.0 AS minutes
+      FROM cases s JOIN timeline t ON t.case_id = s.id JOIN case_controls c ON c.case_id = s.id
+      WHERE t.event IN ('Re-attempt scheduled','Address updated','Prepaid requested','Return confirmed','TMS opt-out applied')
+      GROUP BY s.id HAVING minutes >= 0 ORDER BY minutes`).map(row => row.minutes);
+    const half = Math.floor(durations.length / 2);
+    const median = durations.length ? (durations[half] + durations[Math.floor((durations.length - 1) / 2)]) / 2 : null;
+    return { contacted, resolved, rescued, rescue_percent: contacted ? 100 * rescued / contacted : 0, median_resolution_minutes: median };
+  }
+
+  shipmentsToCheck(scope) {
+    return this.all(`SELECT id, awb FROM cases JOIN case_controls ON case_id = id
+      WHERE scope = ? AND state IN ('scheduled','address_updated','prepaid_pending') AND (delivery_status IS NULL OR delivery_status <> 'DELIVERED')
+      ORDER BY COALESCE(checked_at, 0) LIMIT 1`, scope);
   }
 
   timeline(id) {

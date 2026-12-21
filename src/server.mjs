@@ -2,9 +2,10 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { AppError, Conversations } from './conversations.mjs';
+import { AppError, brandPolicies, Conversations } from './conversations.mjs';
 import { Store } from './store.mjs';
 import { TmsClient, TmsError } from './tms.mjs';
+import { ndrPoller } from './worker.mjs';
 
 const clientFiles = new Map([
   ['/', ['index.html', 'text/html']],
@@ -54,16 +55,29 @@ function checkAwb(body) {
   return awb;
 }
 
+function positive(value, fallback, name) {
+  if (value === undefined || value === '') return fallback;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) throw new Error(`Set ${name} to a positive number`);
+  return number;
+}
+
 export function createApp({
-  env = process.env, fetchImpl, clock, retryDelay, recoverInterval = 5000
+  env = process.env, fetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000
 } = {}) {
   const store = new Store(env.DB_PATH || 'data/rescue.sqlite', env.APP_ENCRYPTION_KEY || '');
   const tms = new TmsClient(env.TMS_BASE_URL || 'https://d2fx6o52qv8n2b.cloudfront.net', { fetchImpl, retryDelay });
-  const conversations = new Conversations(store, tms, { clock });
+  const conversations = new Conversations(store, tms, {
+    clock, policies: brandPolicies(env.BRAND_POLICIES),
+    reminderMinutes: positive(env.REMINDER_MINUTES, 60, 'REMINDER_MINUTES'),
+    handoffMinutes: positive(env.HANDOFF_MINUTES, 30, 'HANDOFF_MINUTES')
+  });
   const opsEnabled = Boolean(env.OPS_USERNAME && env.OPS_PASSWORD);
   const opsAuth = opsEnabled ? hash(`${env.OPS_USERNAME}:${env.OPS_PASSWORD}`) : null;
   const seededDemo = env.ENABLE_SANDBOX_SEED === '1' && Boolean(env.TMS_API_KEY);
   const evalEnabled = env.ENABLE_EVAL_API === '1';
+  const pilotSpend = env.PILOT_SPEND_INR ? Number(env.PILOT_SPEND_INR) : null;
+  if (pilotSpend !== null && (!Number.isFinite(pilotSpend) || pilotSpend < 0)) throw new Error('Set PILOT_SPEND_INR to a non-negative number');
 
   function authorize(request, response) {
     if (!opsEnabled) throw new AppError(503, 'Configure an operator login before opening the ops console.');
@@ -76,9 +90,11 @@ export function createApp({
 
   function opsDetail(item) {
     return {
-      id: item.id, awb: item.awb, brand: item.brand, reason: item.reason, state: item.state,
+      id: item.id, awb: item.awb, brand: item.brand, reason: item.reason,
+      state: store.suppressed(item.contact_key) ? 'opted_out' : item.state,
+      owner: item.owner, language: item.language, delivery_status: item.delivery_status,
       proposed_date: item.proposed_date, proposed_slot: item.proposed_slot,
-      chat_path: `/chat#${item.chat_token}`, timeline: store.timeline(item.id)
+      chat_path: `/chat#${item.chat_token}`, timeline: store.timeline(item.id), messages: store.operatorMessages(item.id)
     };
   }
 
@@ -130,8 +146,11 @@ export function createApp({
       if (path === '/ops' || path.startsWith('/api/ops/')) {
         if (!authorize(request, response)) return;
         if (method === 'GET' && path === '/api/ops/cases') {
+          const metrics = store.metrics();
           return reply(response, 200, {
-            cases: store.recentCases(), can_start: Boolean(env.TMS_API_KEY), can_seed: seededDemo
+            cases: store.recentCases(), metrics: { ...metrics,
+              cost_per_rescued_inr: pilotSpend !== null && metrics.rescued ? pilotSpend / metrics.rescued : null
+            }, can_start: Boolean(env.TMS_API_KEY), can_seed: seededDemo
           });
         }
         if (method === 'POST' && path === '/api/ops/cases') {
@@ -144,7 +163,7 @@ export function createApp({
           if (!seededDemo) throw new AppError(404, 'Demo shipment creation is disabled.');
           const body = await readJson(request);
           const reason = body.reason_code ?? 'CUSTOMER_NOT_REACHABLE';
-          if (!['CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE'].includes(reason)) {
+          if (!['CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'COD_NOT_READY', 'CUSTOMER_REFUSED'].includes(reason)) {
             throw new AppError(400, 'Choose a supported demo reason.');
           }
           const scope = store.scopeFor(env.TMS_API_KEY);
@@ -165,6 +184,13 @@ export function createApp({
           const item = store.case(detail[1]);
           if (!item) throw new AppError(404, 'Case not found.');
           return reply(response, 200, opsDetail(item));
+        }
+        const action = /^\/api\/ops\/cases\/([a-f0-9-]{36})\/(ownership|messages)$/.exec(path);
+        if (method === 'POST' && action) {
+          const body = await readJson(request);
+          if (action[2] === 'messages') return reply(response, 200, opsDetail(await conversations.operatorReply(action[1], field(body, 'template', 35))));
+          if (!['agent', 'ops'].includes(body.owner)) throw new AppError(400, 'Choose agent or ops ownership.');
+          return reply(response, 200, opsDetail(await conversations.assign(action[1], body.owner)));
         }
       }
 
@@ -193,9 +219,10 @@ export function createApp({
       if (recovering) return;
       recovering = true;
       try {
+        await conversations.processReminders();
         await conversations.recover();
       } catch {
-        console.error('Pending TMS operation recovery failed');
+        console.error('Background reminder or write recovery failed');
       } finally {
         recovering = false;
       }
@@ -203,7 +230,17 @@ export function createApp({
     timer.unref();
     server.on('close', () => clearInterval(timer));
   }
-  return { server, store, conversations };
+  let poll;
+  if (env.ENABLE_NDR_POLL === '1' && env.TMS_API_KEY) {
+    poll = ndrPoller({ tms, store, conversations, key: env.TMS_API_KEY, clock,
+      lookbackMinutes: positive(env.NDR_LOOKBACK_MINUTES, 30, 'NDR_LOOKBACK_MINUTES') });
+    const trigger = () => poll().catch(() => { console.error('TMS polling sweep will retry'); });
+    const timer = setInterval(trigger, Math.max(10, positive(env.NDR_POLL_SECONDS, 20, 'NDR_POLL_SECONDS')) * 1000);
+    timer.unref();
+    server.once('listening', trigger);
+    server.on('close', () => clearInterval(timer));
+  }
+  return { server, store, conversations, poll };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
