@@ -1,0 +1,335 @@
+const app = document.querySelector('#app');
+const statusLabels = {
+  awaiting_details: 'Needs slot',
+  awaiting_confirmation: 'Needs confirmation',
+  write_pending: 'TMS pending',
+  scheduled: 'Scheduled',
+  opted_out: 'Opted out'
+};
+const reasonLabels = {
+  CUSTOMER_NOT_REACHABLE: 'Customer unreachable',
+  FUTURE_DELIVERY_REQUESTED: 'Later delivery requested'
+};
+const istTime = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit'
+});
+const istFull = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'
+});
+const slotDay = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function badge(state) {
+  return element('span', state === 'write_pending' ? 'tag pending' : 'tag', statusLabels[state] ?? state);
+}
+
+async function request(path, body) {
+  const options = body === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+  };
+  const response = await fetch(path, options);
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? 'Request failed.');
+  return payload;
+}
+
+function fallback(title, text, showOps = false) {
+  app.replaceChildren();
+  const main = element('section', 'fallback');
+  main.append(element('h1', '', title), element('p', '', text));
+  if (showOps) {
+    const link = element('a', 'button', 'Open ops console');
+    link.href = '/ops';
+    main.append(link);
+  }
+  app.append(main);
+}
+
+async function chat(token) {
+  if (!/^[A-Za-z0-9_-]{32}$/.test(token)) {
+    fallback('Delivery support', 'Open the chat link shared for your shipment to continue.');
+    return;
+  }
+  document.title = 'Delivery chat · Dellivery';
+  document.querySelector('#ops-nav').hidden = true;
+  app.innerHTML = `
+    <section class="chat-shell">
+      <article class="chat" aria-label="Customer chat">
+        <header class="chat-head">
+          <div><h1>Delivery support</h1><p id="brand" class="subdued"></p></div>
+          <div id="state"></div>
+        </header>
+        <div class="chat-body" id="transcript" role="log" aria-label="Messages"></div>
+        <section class="compose" aria-label="Send a message">
+          <div id="shortcuts" class="chips"></div>
+          <form id="composer">
+            <input id="message" aria-label="Message" maxlength="1200" autocomplete="off" placeholder="Type a message…" required>
+            <button id="send" type="submit">Send</button>
+          </form>
+          <p id="chat-status" class="status-message" role="status"></p>
+        </section>
+      </article>
+    </section>`;
+  const brand = document.querySelector('#brand');
+  const state = document.querySelector('#state');
+  const transcript = document.querySelector('#transcript');
+  const form = document.querySelector('#composer');
+  const input = document.querySelector('#message');
+  const sendButton = document.querySelector('#send');
+  const choices = document.querySelector('#shortcuts');
+  const status = document.querySelector('#chat-status');
+  let snapshot;
+  let sending = false;
+  let version = 0;
+  const path = `/api/chat/${token}`;
+
+  function shortcut(text, message) {
+    const button = element('button', 'secondary', text);
+    button.type = 'button';
+    button.addEventListener('click', () => send(message));
+    choices.append(button);
+  }
+
+  function render(data) {
+    const sameMessages = JSON.stringify(data.messages) === JSON.stringify(snapshot?.messages);
+    const sameState = data.state === snapshot?.state && JSON.stringify(data.dates) === JSON.stringify(snapshot?.dates);
+    snapshot = data;
+    brand.textContent = data.brand + ' shipment';
+    if (!sameMessages) {
+      const bubbles = data.messages.map(message => {
+        const bubble = element('div', `bubble ${message.actor}`);
+        const time = element('time', '', istTime.format(new Date(message.time)));
+        time.dateTime = message.time;
+        bubble.append(element('p', '', message.text), time);
+        return bubble;
+      });
+      transcript.replaceChildren(...bubbles);
+      transcript.scrollTop = transcript.scrollHeight;
+    }
+    if (sameState) return;
+    state.replaceChildren(badge(data.state));
+    choices.replaceChildren();
+    form.hidden = data.state === 'opted_out';
+    status.textContent = data.state === 'write_pending'
+      ? 'Your request is saved. Waiting for the transport system to confirm the booking.'
+      : data.state === 'opted_out' ? 'This chat is closed.' : '';
+    if (data.state === 'awaiting_details') {
+      const date = data.dates[1] ?? data.dates[0];
+      if (date) shortcut(`${slotDay.format(new Date(`${date}T00:00:00Z`))} afternoon`, `${date} afternoon`);
+    }
+    if (data.state === 'awaiting_confirmation') {
+      shortcut('Confirm booking', 'Yes');
+      shortcut('Change slot', 'Change slot');
+    }
+  }
+
+  async function send(text) {
+    if (sending || !text.trim()) return;
+    sending = true;
+    version++;
+    sendButton.disabled = true;
+    input.disabled = true;
+    status.textContent = 'Sending…';
+    try {
+      const data = await request(`${path}/messages`, { text });
+      input.value = '';
+      status.textContent = data.state === 'write_pending'
+        ? 'Your request is saved. Waiting for the transport system to confirm the booking.' : '';
+      render(data);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      sending = false;
+      sendButton.disabled = false;
+      input.disabled = false;
+      if (!form.hidden) input.focus();
+    }
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    send(input.value);
+  });
+  try {
+    render(await request(path));
+  } catch (error) {
+    fallback('Chat unavailable', error.message);
+    return;
+  }
+  setInterval(async () => {
+    if (sending || document.hidden) return;
+    const current = version;
+    try {
+      const data = await request(path);
+      if (!sending && current === version) render(data);
+    } catch {
+      // Keep the last readable transcript during a brief outage.
+    }
+  }, 2500);
+}
+
+async function ops() {
+  document.title = 'Ops console · Dellivery';
+  document.querySelector('#ops-nav').hidden = true;
+  app.innerHTML = `
+    <section class="ops-shell">
+      <header class="ops-head">
+        <div><h1>Delivery exceptions</h1><p class="subdued">Sandbox queue · all times in IST</p></div>
+        <div class="ops-actions">
+          <form class="ops-import" id="import" hidden>
+            <input id="awb" aria-label="Shipment AWB" placeholder="Shipment AWB" required>
+            <button class="secondary" type="submit">Open case</button>
+          </form>
+          <button id="demo" hidden type="button">Create demo case</button>
+        </div>
+      </header>
+      <p id="ops-status" class="status-message" role="status"></p>
+      <div class="ops-grid">
+        <section class="panel" aria-label="Shipment queue">
+          <header class="panel-head"><h2>Shipment queue</h2><span id="count" class="subdued"></span></header>
+          <div id="queue"><p class="empty">Loading cases…</p></div>
+        </section>
+        <section class="panel" id="timeline" aria-label="Shipment timeline">
+          <header class="panel-head"><h2>Shipment timeline</h2></header>
+          <p class="empty">Select a shipment to view its timeline.</p>
+        </section>
+      </div>
+    </section>`;
+  const queue = document.querySelector('#queue');
+  const count = document.querySelector('#count');
+  const panel = document.querySelector('#timeline');
+  const status = document.querySelector('#ops-status');
+  const form = document.querySelector('#import');
+  const awb = document.querySelector('#awb');
+  const demo = document.querySelector('#demo');
+  let selected = new URLSearchParams(location.search).get('case');
+  let displayedQueue;
+  let displayedDetail;
+  let creating = false;
+
+  function showQueue(cases) {
+    const key = JSON.stringify([selected, cases]);
+    if (displayedQueue === key) return;
+    displayedQueue = key;
+    count.textContent = `${cases.length} ${cases.length === 1 ? 'case' : 'cases'}`;
+    if (cases.length === 0) {
+      queue.replaceChildren(element('p', 'empty', 'No shipments yet.'));
+      return;
+    }
+    const list = element('ul', 'case-list');
+    for (const item of cases) {
+      const row = element('li');
+      const button = element('button', 'case-row');
+      const info = element('span');
+      button.type = 'button';
+      button.setAttribute('aria-current', item.id === selected ? 'true' : 'false');
+      info.append(element('strong', '', item.awb), element('span', 'subdued', reasonLabels[item.reason] ?? item.reason));
+      button.append(info, badge(item.state));
+      button.addEventListener('click', () => {
+        select(item.id);
+        showQueue(cases);
+        loadDetail();
+      });
+      row.append(button);
+      list.append(row);
+    }
+    queue.replaceChildren(list);
+  }
+
+  function select(id) {
+    selected = id;
+    history.replaceState(null, '', `/ops?case=${encodeURIComponent(id)}`);
+  }
+
+  function showDetail(item) {
+    const key = JSON.stringify(item);
+    if (displayedDetail === key) return;
+    displayedDetail = key;
+    const header = element('header', 'panel-head');
+    const title = element('div');
+    title.append(element('h2', '', item.awb), element('p', 'subdued issue', item.brand));
+    const link = element('a', 'open-chat', 'Open customer chat ↗');
+    link.href = item.chat_path;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    header.append(title, badge(item.state), link);
+    const list = element('ol', 'event-list');
+    for (const entry of item.timeline) {
+      const row = element('li');
+      const time = element('time', '', istFull.format(new Date(entry.time)));
+      time.dateTime = entry.time;
+      row.append(time, element('strong', '', entry.event), element('p', 'subdued', entry.detail));
+      list.append(row);
+    }
+    panel.replaceChildren(header, list);
+  }
+
+  async function loadDetail() {
+    if (!selected) return;
+    const id = selected;
+    try {
+      const detail = await request(`/api/ops/cases/${encodeURIComponent(id)}`);
+      if (id === selected) showDetail(detail);
+    } catch (error) {
+      if (id === selected) status.textContent = error.message;
+    }
+  }
+
+  async function refresh() {
+    const data = await request('/api/ops/cases');
+    form.hidden = !data.can_start;
+    demo.hidden = !data.can_seed;
+    if (!selected && data.cases.length) select(data.cases[0].id);
+    showQueue(data.cases);
+    await loadDetail();
+  }
+
+  async function create(path, body) {
+    if (creating) return;
+    creating = true;
+    demo.disabled = true;
+    form.querySelector('button').disabled = true;
+    status.textContent = 'Opening shipment…';
+    try {
+      const created = await request(path, body);
+      select(created.id);
+      showDetail(created);
+      awb.value = '';
+      await refresh();
+      status.textContent = '';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      creating = false;
+      demo.disabled = false;
+      form.querySelector('button').disabled = false;
+    }
+  }
+  demo.addEventListener('click', () => create('/api/ops/demo', {}));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    create('/api/ops/cases', { awb: awb.value });
+  });
+  await refresh().catch(error => { status.textContent = error.message; });
+  const refreshWhenReady = () => {
+    if (!creating) refresh().catch(() => {});
+  };
+  setInterval(refreshWhenReady, 2500);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshWhenReady();
+  });
+}
+
+if (location.pathname === '/chat') {
+  await chat(location.hash.slice(1));
+} else if (location.pathname === '/ops') {
+  await ops();
+} else {
+  fallback('Delivery support', 'Open the link shared for your shipment to start a chat.', true);
+}
