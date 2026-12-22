@@ -14,7 +14,7 @@ Requires Node.js 22.16 or newer. The app has no npm dependencies.
    node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
    ```
 3. Set `GEMINI_API_KEY` privately. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Use a restricted key and synthetic sandbox data with unpaid quota. [Gemini keys](https://ai.google.dev/gemini-api/docs/api-key) · [Unpaid service terms](https://aistudio.google.com/docs/terms#unpaid-services)
-4. Set an operator username and password. Create a private tenant with `POST /v1/sandbox/tenants` and place the returned key in `TMS_API_KEY` for ops imports, demo creation and polling. Enable `ENABLE_SANDBOX_SEED=1` for the four ops demo buttons and `ENABLE_NDR_POLL=1` for background ingestion and delivery checks. The eval hooks accept their own tenant key with `ENABLE_EVAL_API=1`.
+4. Set an operator username and password. Create a private tenant with `POST /v1/sandbox/tenants` and place the returned key in `TMS_API_KEY` for ops imports, demo creation and polling. Enable `ENABLE_SANDBOX_SEED=1` for the ops demo buttons and `ENABLE_NDR_POLL=1` for background ingestion and delivery checks. The eval hooks accept their own tenant key with `ENABLE_EVAL_API=1`.
 5. Run `npm start` and open the [local ops console](http://127.0.0.1:3000/ops).
 6. Create a fresh sandbox demo or open an eligible AWB. Open the customer chat from the timeline, give the requested details and confirm. The timeline shows Gemini's decision, customer approval, write attempts and TMS result. For the PIN exercise, send an example address with `999999` and then correct it to `400021` with city Mumbai.
 
@@ -47,13 +47,21 @@ The first route reads the NDR under the supplied tenant key. The second waits fo
 | --- | --- |
 | Ingestion and TMS | Paginated NDR polling for fresh cases, shared per-key rate limiting, backoff, retry recovery and idempotent writes. |
 | Customer chat | Gemini interprets free-form turns and selects the next step. Case-specific openings, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
-| Safety and escalation | STOP, polite abuse close, refusal handling, approved reply templates, one reminder followed by ops handoff. The model receives allowlisted delivery vocabulary or address field names. The local fallback requires fresh approval after failed or withheld inference. |
+| Safety and escalation | STOP, polite abuse close, refusal handling, approved replies, one reminder and one voice follow-up for unanswered cases. Missed or declined calls hand off to ops. The local fallback requires fresh approval after failed or withheld inference. |
 | Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
 | Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
 | Brand settings | Optional per-brand tone, languages and allowed actions in `BRAND_POLICIES`. |
-| Channel | Railway-hosted web chat and live sandbox TMS. Real customer messaging and voice calling are pending. |
+| Channel | Railway-hosted web chat, live sandbox TMS, and an in-browser voice call. A separate phone-line test can be enabled by ops. |
 
 Reminder and handoff intervals default to 60 and 30 minutes. Shorter values can exercise the demo. `ENABLE_NDR_POLL` watches new NDRs for the configured tenant and reconciles delivery outcomes when the TMS exposes them. Set `PILOT_SPEND_INR` to attributable spend for the displayed cohort. The cost card is unavailable until both spend and a verified delivery are present.
+
+## Voice follow-up
+
+Set `ENABLE_WEB_VOICE=1` to offer a one-way browser voice call after the chat reminder goes unanswered. The customer opens the chat and chooses **Answer voice call** to hear a localized message, then can reply in chat. `VOICE_RING_SECONDS` defaults to 120. If the tab is closed the customer can open it during that window. A missed or declined call goes to ops. An answered call gives the customer five minutes to reply. Chat replies, STOP and operator takeover end automated outreach. Call outcomes appear in the ops timeline and delivery changes still require confirmation in chat.
+
+Choose **Voice demo** in ops to create a synthetic case with a reminder after roughly ten seconds and a browser call after roughly ten more seconds. Open its customer chat and wait without replying. Answer to hear the message, then continue in chat. The demo timer is scoped to that case.
+
+The optional **Phone test call** experiment requires `ENABLE_TWILIO_VOICE_DEMO=1`, a Twilio account with custom TwiML access, and the four `TWILIO_*` environment settings in `.env.example`. Only the approved `TWILIO_TEST_TO` number is dialed, from the authenticated ops demo. The phone adapter writes one attempt and polls for its status. An ambiguous create response goes to ops without an automatic redial. [Twilio Call API](https://www.twilio.com/docs/voice/api/call-resource) · [Twilio trial limitations](https://www.twilio.com/docs/usage/trials/try-out-voice)
 
 ## Verify
 

@@ -58,6 +58,14 @@ export class Store {
         checked_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS suppressions (contact_key TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS voice_calls (
+        case_id TEXT PRIMARY KEY REFERENCES cases(id),
+        mode TEXT NOT NULL,
+        demo INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'waiting',
+        expires_at INTEGER,
+        provider_sid TEXT
+      );
       CREATE TABLE IF NOT EXISTS ndr_scans (
         scope TEXT PRIMARY KEY,
         page INTEGER NOT NULL,
@@ -169,6 +177,8 @@ export class Store {
   suppressed(contactKey) {
     return Boolean(contactKey && this.get('SELECT 1 FROM suppressions WHERE contact_key = ?', contactKey));
   }
+
+  voiceCall(id) { return this.get('SELECT * FROM voice_calls WHERE case_id = ?', id); }
 
   event(caseId, event, detail) {
     this.run('INSERT INTO timeline (case_id, event, detail, time) VALUES (?, ?, ?, ?)',

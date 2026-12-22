@@ -27,6 +27,7 @@ The customer link uses a capability token distinct from the eval conversation ID
 | `suppressions` | Customer contact digests scoped to the tenant. Covers related shipments when the TMS supplies the same phone identity. |
 | `messages`, `private_messages` | Ordered safe summaries and templates. Customer replies during operator ownership are encrypted for the authenticated desk. |
 | `address_drafts` | Encrypted address, editable city and PIN validation status. Cleared after successful correction or opt-out. |
+| `voice_calls` | One follow-up per case, channel, durable call state, deadline, and optional opaque provider reference. |
 | `operations` | Stable operation ID, action, frozen payload, status and retry timestamps. Address write bodies are encrypted at rest. |
 | `timeline` | Safe event details for ingestion, dialogue, ownership, reminders, retries and shipment outcomes. |
 
@@ -44,7 +45,7 @@ Each confirmed write gets an immutable operation ID and body before network I/O.
 
 The poll worker follows `next_page` through the open feed and deduplicates by tenant and NDR ID. Each sweep stores its initial lookback cutoff and checkpoints after a page is processed. Rate limits and restarts can delay an eligible page without dropping it. Newer NDRs can supersede an unconfirmed proposal for the same shipment. A pending TMS write is reviewed before another case can act on that AWB. The worker also reads shipment status for applied rescue actions and records delivered outcomes once verified. Coverage and throughput depend on the shared sandbox rate budget.
 
-A case with no customer response gets one durable reminder and transfers to ops after the handoff interval. Ownership is serialized with customer turns and reminder dispatch. Operator takeover pauses new automatic dialogue and opens approved replies. Customer messages received during takeover are visible in the restricted conversation panel. Earlier confirmed TMS operations can still settle, with their result visible to ops.
+A case with no customer response gets one durable reminder. If voice is enabled, the next deadline offers one voice call. The browser plays a localized, fixed message when the customer answers. An unanswered or declined call transfers to ops. Phone demos target an approved environment-configured destination and never use sandbox customer numbers. A call is marked as dispatching before the provider request, so an ambiguous response or restart cannot redial it. Ownership, customer replies, and voice dispatch are serialized per shipment. Operator takeover pauses automation and opens approved replies. Earlier confirmed TMS operations can still settle with their result visible to ops.
 
 The dashboard counts contacted and resolved shipments once per tenant and AWB. Ops search and filters run against the full database before pagination. Resolved includes applied dispositions or opt-out. Verified rescue rate is delivered shipments after an intervention divided by contacted shipments. Median resolution is failed attempt to first applied disposition, with timing measured per NDR case. The rupee metric divides attributable configured spend by verified delivered rescues.
 

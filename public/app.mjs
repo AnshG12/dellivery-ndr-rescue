@@ -81,6 +81,7 @@ async function chat(token) {
           <div><h1>Delivery support</h1><p id="brand" class="subdued"></p></div>
           <div id="state"></div>
         </header>
+        <section id="voice-call" class="voice-call" aria-label="Delivery voice call" aria-live="polite" hidden></section>
         <div class="chat-body" id="transcript" role="log" aria-label="Messages"></div>
         <section class="compose" aria-label="Send a message">
           <div id="shortcuts" class="chips"></div>
@@ -100,8 +101,13 @@ async function chat(token) {
   const sendButton = document.querySelector('#send');
   const choices = document.querySelector('#shortcuts');
   const status = document.querySelector('#chat-status');
+  const callPanel = document.querySelector('#voice-call');
   let snapshot;
   let sending = false;
+  let voiceBusy = false;
+  let callState;
+  let speech;
+  let voiceFinished = false;
   let version = 0;
   const path = `/api/chat/${token}`;
 
@@ -112,11 +118,83 @@ async function chat(token) {
     choices.append(button);
   }
 
+  function callButton(label, action, style = '') {
+    const button = element('button', style, label);
+    button.type = 'button';
+    button.addEventListener('click', action);
+    return button;
+  }
+
+  function renderVoice(call) {
+    const nextState = call?.state ?? (voiceFinished ? 'finished' : null);
+    if (callState === nextState) return;
+    callState = nextState;
+    if (!call) {
+      if (speech) {
+        speech.onend = speech.onerror = null;
+        window.speechSynthesis.cancel();
+        speech = null;
+      }
+      callPanel.hidden = !voiceFinished;
+      callPanel.replaceChildren(element('strong', '', 'Voice message complete'),
+        element('p', '', 'Reply in the chat to continue.'));
+      return;
+    }
+    callPanel.hidden = false;
+    if (call.state === 'ringing') {
+      const actions = element('div', 'voice-actions');
+      actions.append(callButton('Answer voice call', () => voiceAction('answer')),
+        callButton('Decline', () => voiceAction('decline'), 'secondary'));
+      callPanel.replaceChildren(element('strong', '', 'Incoming call from Dellivery'), actions);
+    } else {
+      const actions = element('div', 'voice-actions');
+      actions.append(callButton('Play voice message', () => playVoice(call), 'secondary'));
+      callPanel.replaceChildren(element('strong', '', 'Dellivery voice message'), element('p', '', call.text), actions);
+    }
+  }
+
+  function playVoice(call) {
+    if (speech) return;
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+      status.textContent = 'Voice playback is unavailable. The message is visible above.';
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(call.text);
+    utterance.lang = call.locale;
+    utterance.onend = () => {
+      speech = null;
+      void voiceAction('complete');
+    };
+    utterance.onerror = () => {
+      speech = null;
+      status.textContent = 'Voice playback could not start. You can play the message again or read it above.';
+    };
+    speech = utterance;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  async function voiceAction(action) {
+    if (voiceBusy || sending) return;
+    voiceBusy = true;
+    version++;
+    try {
+      const data = await request(`${path}/voice`, { action });
+      if (action === 'complete') voiceFinished = true;
+      render(data);
+      if (action === 'answer' && data.voice_call?.state === 'answered') playVoice(data.voice_call);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      voiceBusy = false;
+    }
+  }
+
   function render(data) {
     const sameMessages = JSON.stringify(data.messages) === JSON.stringify(snapshot?.messages);
     const sameState = data.state === snapshot?.state && data.owner === snapshot?.owner && data.pending_action === snapshot?.pending_action
       && JSON.stringify(data.dates) === JSON.stringify(snapshot?.dates);
     snapshot = data;
+    renderVoice(data.voice_call);
     brand.textContent = data.brand + ' shipment';
     if (!sameMessages) {
       const bubbles = data.messages.map(message => {
@@ -151,8 +229,9 @@ async function chat(token) {
   }
 
   async function send(text) {
-    if (sending || !text.trim()) return;
+    if (sending || voiceBusy || !text.trim()) return;
     sending = true;
+    voiceFinished = false;
     version++;
     sendButton.disabled = true;
     input.disabled = true;
@@ -183,11 +262,11 @@ async function chat(token) {
     return;
   }
   setInterval(async () => {
-    if (sending || document.hidden) return;
+    if (sending || voiceBusy || document.hidden) return;
     const current = version;
     try {
       const data = await request(path);
-      if (!sending && current === version) render(data);
+      if (!sending && !voiceBusy && current === version) render(data);
     } catch {
       // Keep the last readable transcript during a brief outage.
     }
@@ -210,6 +289,8 @@ async function ops() {
           <button id="address-demo" hidden type="button">Address demo</button>
           <button id="prepaid-demo" hidden type="button">Prepaid demo</button>
           <button id="return-demo" hidden type="button">Return demo</button>
+          <button id="voice-demo" hidden type="button">Voice demo</button>
+          <button id="phone-demo" hidden type="button">Phone test call</button>
         </div>
       </header>
       <p id="ops-status" class="status-message" role="status"></p>
@@ -245,8 +326,9 @@ async function ops() {
   const form = document.querySelector('#import');
   const awb = document.querySelector('#awb');
   const demoButtons = {
-    '#demo': 'CUSTOMER_NOT_REACHABLE', '#address-demo': 'ADDRESS_ISSUE',
-    '#prepaid-demo': 'COD_NOT_READY', '#return-demo': 'CUSTOMER_REFUSED'
+    '#demo': { reason_code: 'CUSTOMER_NOT_REACHABLE' }, '#address-demo': { reason_code: 'ADDRESS_ISSUE' },
+    '#prepaid-demo': { reason_code: 'COD_NOT_READY' }, '#return-demo': { reason_code: 'CUSTOMER_REFUSED' },
+    '#voice-demo': { voice_demo: 'web' }, '#phone-demo': { voice_demo: 'phone' }
   };
   const search = document.querySelector('#search');
   const reason = document.querySelector('#reason');
@@ -385,7 +467,7 @@ async function ops() {
     const data = await request(`/api/ops/cases?${query}`);
     if (version !== filtersVersion) return;
     form.hidden = !data.can_start;
-    for (const selector of Object.keys(demoButtons)) document.querySelector(selector).hidden = !data.can_seed;
+    for (const selector of Object.keys(demoButtons)) document.querySelector(selector).hidden = selector === '#phone-demo' ? !data.can_phone_demo : !data.can_seed;
     if (!selected && data.cases.length) select(data.cases[0].id);
     cases = data.cases;
     previousPage.disabled = data.page === 1;
@@ -427,8 +509,8 @@ async function ops() {
       form.querySelector('button').disabled = false;
     }
   }
-  for (const [selector, reasonCode] of Object.entries(demoButtons)) {
-    document.querySelector(selector).addEventListener('click', () => create('/api/ops/demo', { reason_code: reasonCode }));
+  for (const [selector, body] of Object.entries(demoButtons)) {
+    document.querySelector(selector).addEventListener('click', () => create('/api/ops/demo', body));
   }
   function changePage(number, delay = 0) {
     page = number;

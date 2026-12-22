@@ -46,6 +46,9 @@ h2 { font-size: 1.2rem; line-height: 1.3; letter-spacing: -.026em; }
 .chat { border: 1px solid var(--line); border-radius: 18px; background: white; box-shadow: 0 15px 55px #16382b0e; overflow: hidden; }
 .chat-head { background: white; border-bottom: 1px solid var(--line); padding: 20px; display: flex; justify-content: space-between; align-items: center; gap: .8rem; }
 .chat-head h1 { font-size: 1.33rem; letter-spacing: -.04em; }
+.voice-call { background: #fff; border-bottom: 1px solid var(--line); padding: 14px 20px; }
+.voice-call p { margin: .45rem 0 0; }
+.voice-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: .65rem; }
 .subdued { color: var(--muted); font-size: .88rem; line-height: 1.55; }
 .chat-body { background: #eaf2eb; min-height: 310px; height: min(54vh, 535px); overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: .75rem; }
 .bubble { max-width: 86%; background: #fff; align-self: flex-start; padding: .8rem 1rem; border-radius: 3px 13px 13px 13px; line-height: 1.52; overflow-wrap: anywhere; box-shadow: 0 1px 1px #23423712; }

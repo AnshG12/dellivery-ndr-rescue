@@ -6,6 +6,7 @@ import { geminiAgent } from './agent.mjs';
 import { AppError, brandPolicies, Conversations } from './conversations.mjs';
 import { Store } from './store.mjs';
 import { TmsClient, TmsError } from './tms.mjs';
+import { twilioDemo, VoiceFollowUp } from './voice.mjs';
 import { ndrPoller } from './worker.mjs';
 
 const clientFiles = new Map([
@@ -73,14 +74,17 @@ function positive(value, fallback, name) {
 }
 
 export function createApp({
-  env = process.env, fetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000, tmsTiming,
+  env = process.env, fetchImpl, voiceFetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000, tmsTiming,
   agent = env.GEMINI_API_KEY ? geminiAgent({ key: env.GEMINI_API_KEY, model: env.GEMINI_MODEL }) : undefined
 } = {}) {
   const revision = buildRevision();
   const store = new Store(env.DB_PATH || 'data/rescue.sqlite', env.APP_ENCRYPTION_KEY || '');
   const tms = new TmsClient(env.TMS_BASE_URL || 'https://d2fx6o52qv8n2b.cloudfront.net', { fetchImpl, retryDelay, ...tmsTiming });
+  const phone = twilioDemo(env, voiceFetchImpl);
+  const voice = new VoiceFollowUp(store, { enabled: env.ENABLE_WEB_VOICE === '1', phone,
+    ringSeconds: positive(env.VOICE_RING_SECONDS, 120, 'VOICE_RING_SECONDS') });
   const conversations = new Conversations(store, tms, {
-    clock, policies: brandPolicies(env.BRAND_POLICIES), agent,
+    clock, policies: brandPolicies(env.BRAND_POLICIES), agent, voice,
     reminderMinutes: positive(env.REMINDER_MINUTES, 60, 'REMINDER_MINUTES'),
     handoffMinutes: positive(env.HANDOFF_MINUTES, 30, 'HANDOFF_MINUTES')
   });
@@ -140,12 +144,17 @@ export function createApp({
         throw new AppError(404, 'Route not found.');
       }
 
-      const chat = /^\/api\/chat\/([A-Za-z0-9_-]{32})(\/messages)?$/.exec(path);
+      const chat = /^\/api\/chat\/([A-Za-z0-9_-]{32})(\/(?:messages|voice))?$/.exec(path);
       if (chat) {
         const item = store.byChatToken(chat[1]);
         if (!item) throw new AppError(404, 'Conversation not found.');
         if (method === 'GET' && !chat[2]) return reply(response, 200, conversations.chat(item));
-        if (method === 'POST' && chat[2]) {
+        if (method === 'POST' && chat[2] === '/voice') {
+          const { action } = await readJson(request);
+          if (!['answer', 'decline', 'complete'].includes(action)) throw new AppError(400, 'Choose a supported voice action.');
+          return reply(response, 200, await conversations.voiceReply(item.id, action));
+        }
+        if (method === 'POST' && chat[2] === '/messages') {
           const body = await readJson(request);
           try {
             await conversations.receive(item.id, field(body, 'text', 1200));
@@ -174,7 +183,7 @@ export function createApp({
           return reply(response, 200, {
             cases: rows.slice(0, pageSize), page, has_next: rows.length > pageSize, metrics: { ...metrics,
               cost_per_rescued_inr: pilotSpend !== null && metrics.rescued ? pilotSpend / metrics.rescued : null
-            }, can_start: Boolean(env.TMS_API_KEY), can_seed: seededDemo
+            }, can_start: Boolean(env.TMS_API_KEY), can_seed: seededDemo, can_phone_demo: seededDemo && Boolean(phone)
           });
         }
         if (method === 'POST' && path === '/api/ops/cases') {
@@ -186,6 +195,9 @@ export function createApp({
         if (method === 'POST' && path === '/api/ops/demo') {
           if (!seededDemo) throw new AppError(404, 'Demo shipment creation is disabled.');
           const body = await readJson(request);
+          const voiceDemo = body.voice_demo;
+          if (voiceDemo !== undefined && !['web', 'phone'].includes(voiceDemo)) throw new AppError(400, 'Choose a supported voice demo.');
+          if (voiceDemo === 'phone' && !phone) throw new AppError(503, 'Phone demo configuration is required.');
           const reason = body.reason_code ?? 'CUSTOMER_NOT_REACHABLE';
           if (!['CUSTOMER_NOT_REACHABLE', 'ADDRESS_ISSUE', 'COD_NOT_READY', 'CUSTOMER_REFUSED'].includes(reason)) {
             throw new AppError(400, 'Choose a supported demo reason.');
@@ -200,7 +212,7 @@ export function createApp({
             })
           });
           if (typeof event?.awb !== 'string') throw new TmsError(502, true);
-          const item = await conversations.start(event.awb, env.TMS_API_KEY);
+          const item = await conversations.start(event.awb, env.TMS_API_KEY, voiceDemo);
           return reply(response, 201, opsDetail(item));
         }
         const detail = /^\/api\/ops\/cases\/([a-f0-9-]{36})$/.exec(path);

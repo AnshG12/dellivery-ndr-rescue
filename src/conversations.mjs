@@ -49,7 +49,7 @@ export function brandPolicies(raw) {
 export class Conversations {
   #active = new Map();
 
-  constructor(store, tms, { clock = () => new Date(), policies = new Map(), reminderMinutes = 60, handoffMinutes = 30, agent } = {}) {
+  constructor(store, tms, { clock = () => new Date(), policies = new Map(), reminderMinutes = 60, handoffMinutes = 30, agent, voice } = {}) {
     this.store = store;
     this.tms = tms;
     this.clock = clock;
@@ -57,6 +57,7 @@ export class Conversations {
     this.reminderMinutes = reminderMinutes;
     this.handoffMinutes = handoffMinutes;
     this.agent = agent;
+    this.voice = voice;
   }
 
   #serial(id, work) {
@@ -89,15 +90,15 @@ export class Conversations {
     return `${item.reason === 'FUTURE_DELIVERY_REQUESTED' ? copy.future : copy.unreachable} ${copy.chooseSlot}`;
   }
 
-  async start(awb, apiKey) {
+  async start(awb, apiKey, voiceDemo) {
     const scope = this.store.scopeFor(apiKey);
     const credentials = { key: apiKey, scope };
     const event = await this.tms.ndr(awb, credentials);
     if (!event) throw new AppError(404, 'No NDR was found for this AWB.');
-    return this.ingest(event, credentials);
+    return this.ingest(event, credentials, voiceDemo);
   }
 
-  async ingest(event, credentials) {
+  async ingest(event, credentials, voiceDemo) {
     if (typeof event.ndr_id !== 'string' || !event.ndr_id || typeof event.awb !== 'string') throw new TmsError(502, true);
     const { scope, key } = credentials;
 
@@ -115,12 +116,12 @@ export class Conversations {
         throw new AppError(409, 'This shipment has opted out.');
       }
       if (shipment.status !== 'NDR') throw new AppError(409, 'This shipment has no open delivery issue.');
-      return this.store.transaction(() => {
+      const created = this.store.transaction(() => {
         this.store.putCredential(key);
         const brand = typeof event.brand === 'string' ? event.brand.slice(0, 80) : 'Dellivery';
         const language = this.#language(brand, event.customer?.preferred_language ?? 'en');
         const now = this.clock().getTime();
-        const reminder = now + this.reminderMinutes * minute;
+        const reminder = now + (voiceDemo ? 10_000 : this.reminderMinutes * minute);
         for (const previous of earlier) {
           this.store.run("UPDATE cases SET state = 'closed' WHERE id = ?", previous.id);
           this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', previous.id);
@@ -134,6 +135,7 @@ export class Conversations {
           reminder, handoff: reminder + this.handoffMinutes * minute,
           paymentMode: shipment.payment_mode ?? event.payment_mode ?? 'COD'
         });
+        this.voice?.plan(item.id, voiceDemo);
         this.store.event(item.id, 'NDR received', reasons[item.reason]);
         if (item.reason === addressReason) {
           const city = shipment.address?.city || event.address?.city;
@@ -145,6 +147,8 @@ export class Conversations {
         }
         return item;
       });
+      for (const previous of earlier) await this.voice?.cancel(previous.id);
+      return created;
     });
   }
 
@@ -393,9 +397,11 @@ export class Conversations {
       this.store.run('UPDATE case_controls SET language = ?, reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', item.language, id);
       if (turn.kind === 'stop') {
         const operation = this.#stop(item);
+        await this.voice?.cancel(id);
         await this.#execute(operation);
         return asReplies(dialogue(item.language).optedOut);
       }
+      await this.voice?.cancel(id);
       if (item.owner === 'ops') {
         this.store.transaction(() => this.store.customerTurn(id, text));
         return [];
@@ -551,36 +557,54 @@ export class Conversations {
   async processReminders() {
     const now = this.clock().getTime();
     for (const { id } of this.store.dueContacts(now)) {
-      await this.#caseSerial(id, () => this.store.transaction(() => {
+      await this.#caseSerial(id, async () => {
         const item = this.store.case(id);
         if (item.owner === 'ops' || item.state !== 'awaiting_details') return;
         if (this.store.suppressed(item.contact_key)) {
           this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', id);
+          await this.voice?.cancel(id);
           return;
         }
         if (item.reminder_at !== null && item.reminder_at <= now) {
-          this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = ? WHERE case_id = ?', now + this.handoffMinutes * minute, id);
-          this.store.message(id, 'agent', dialogue(item.language).reminder);
-          this.store.event(id, 'Reminder sent', 'One reminder after no customer response.');
+          const wait = this.store.voiceCall(id)?.demo ? 10_000 : this.handoffMinutes * minute;
+          this.store.transaction(() => {
+            this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = ? WHERE case_id = ?', now + wait, id);
+            this.store.message(id, 'agent', dialogue(item.language).reminder);
+            this.store.event(id, 'Reminder sent', 'One reminder after no customer response.');
+          });
         } else if (item.reminder_at === null && item.handoff_at !== null && item.handoff_at <= now) {
-          this.store.run("UPDATE case_controls SET owner = 'ops', handoff_at = NULL WHERE case_id = ?", id);
-          this.store.event(id, 'Ops handoff', 'Customer did not respond after one reminder.');
+          if (await this.voice?.due(item, now)) return;
+          this.store.transaction(() => {
+            this.store.run("UPDATE case_controls SET owner = 'ops', handoff_at = NULL WHERE case_id = ?", id);
+            this.store.event(id, 'Ops handoff', 'No customer chat reply after automated follow-up.');
+          });
         }
-      }));
+      });
     }
   }
 
   assign(id, owner) {
-    return this.#caseSerial(id, () => this.store.transaction(() => {
+    return this.#caseSerial(id, async () => {
       const item = this.store.case(id);
       if (!item) throw new AppError(404, 'Case not found.');
       if (item.state === 'opted_out' || this.store.suppressed(item.contact_key)) throw new AppError(409, 'This customer has opted out.');
       if (item.owner !== owner) {
-        this.store.run('UPDATE case_controls SET owner = ?, reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', owner, id);
-        this.store.event(id, owner === 'ops' ? 'Operator took over' : 'Agent resumed', 'Ownership changed in the ops console.');
+        this.store.transaction(() => {
+          this.store.run('UPDATE case_controls SET owner = ?, reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', owner, id);
+          this.store.event(id, owner === 'ops' ? 'Operator took over' : 'Agent resumed', 'Ownership changed in the ops console.');
+        });
+        if (owner === 'ops') await this.voice?.cancel(id);
       }
       return this.store.case(id);
-    }));
+    });
+  }
+
+  voiceReply(id, action) {
+    return this.#caseSerial(id, () => {
+      const item = this.store.case(id);
+      if (!this.voice?.respond(item, action, this.clock().getTime())) throw new AppError(409, 'This call is no longer available.');
+      return this.chat(item);
+    });
   }
 
   operatorReply(id, template) {
@@ -624,6 +648,7 @@ export class Conversations {
       reason: item.reason,
       pending_action: item.pending_action,
       owner: item.owner,
+      voice_call: this.voice?.view(item, this.clock().getTime()) ?? null,
       messages: this.#customerMessages(item),
       dates: availableDates(this.clock())
     };
