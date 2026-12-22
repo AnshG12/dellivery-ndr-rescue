@@ -1,6 +1,6 @@
 # Dellivery NDR Rescue
 
-Pilot application for failed cash-on-delivery shipments. Dellivery’s TMS reports an NDR, the customer responds in a WhatsApp-style web chat, and the app writes the confirmed outcome back to the TMS. The ops desk can follow the timeline and take over.
+Gemini-powered pilot agent for failed cash-on-delivery shipments. Dellivery’s TMS reports an NDR, the customer responds in a WhatsApp-style web chat, and Gemini chooses the next step. The app validates and writes the confirmed outcome back to the TMS. The ops desk can follow the timeline and take over.
 
 [Hosted pilot](https://dellivery-app-production.up.railway.app/) · [Ops console](https://dellivery-app-production.up.railway.app/ops)
 
@@ -13,9 +13,10 @@ Requires Node.js 22.16 or newer. The app has no npm dependencies.
    ```sh
    node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
    ```
-3. Set an operator username and password. Create a private tenant with `POST /v1/sandbox/tenants` and place the returned key in `TMS_API_KEY` for ops imports, demo creation and polling. Enable `ENABLE_SANDBOX_SEED=1` for the four ops demo buttons and `ENABLE_NDR_POLL=1` for background ingestion and delivery checks. The eval hooks accept their own tenant key with `ENABLE_EVAL_API=1`.
-4. Run `npm start` and open the [local ops console](http://127.0.0.1:3000/ops).
-5. Create a fresh sandbox demo or open an eligible AWB. Open the customer chat from the timeline, give the requested details and confirm. The timeline shows the approval, write attempts and TMS result. For the PIN exercise, send an example address with `999999` and then correct it to `400021` with city Mumbai.
+3. Set `GEMINI_API_KEY` privately. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Use a restricted key and synthetic sandbox data with unpaid quota. [Gemini keys](https://ai.google.dev/gemini-api/docs/api-key) · [Unpaid service terms](https://aistudio.google.com/docs/terms#unpaid-services)
+4. Set an operator username and password. Create a private tenant with `POST /v1/sandbox/tenants` and place the returned key in `TMS_API_KEY` for ops imports, demo creation and polling. Enable `ENABLE_SANDBOX_SEED=1` for the four ops demo buttons and `ENABLE_NDR_POLL=1` for background ingestion and delivery checks. The eval hooks accept their own tenant key with `ENABLE_EVAL_API=1`.
+5. Run `npm start` and open the [local ops console](http://127.0.0.1:3000/ops).
+6. Create a fresh sandbox demo or open an eligible AWB. Open the customer chat from the timeline, give the requested details and confirm. The timeline shows Gemini's decision, customer approval, write attempts and TMS result. For the PIN exercise, send an example address with `999999` and then correct it to `400021` with city Mumbai.
 
 [Sandbox contract and tenant creation](https://d2fx6o52qv8n2b.cloudfront.net/)
 
@@ -45,7 +46,7 @@ The first route reads the NDR under the supplied tenant key. The second waits fo
 | Area | What works |
 | --- | --- |
 | Ingestion and TMS | Paginated NDR polling for fresh cases, shared per-key rate limiting, backoff, retry recovery and idempotent writes. |
-| Customer chat | Case-specific opening, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
+| Customer chat | Gemini interprets free-form turns and selects the next step. Case-specific openings, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
 | Safety and escalation | STOP, polite abuse close, refusal handling, no refund/discount/free-delivery promises, one reminder followed by ops handoff. Agent transcripts use normalized summaries. |
 | Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
 | Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
@@ -64,18 +65,18 @@ npm run eval -- /path/to/sample_conversations.jsonl
 node scripts/eval-unseen.mjs
 ```
 
-The fixture replay uses the exact HTTP evaluation routes, a controllable clock, and a TMS double. All 300 pilot conversations matched their supplied outcomes, including 21 no-reply handoffs and 11 invalid-PIN recoveries. The pack stays outside Git. This measures supplied fixtures, which include repeated phrasings.
+The offline fixture replay uses the exact HTTP evaluation routes, a controllable clock, a TMS double and the earlier rules baseline. All 300 pilot conversations matched their supplied outcomes, including 21 no-reply handoffs and 11 invalid-PIN recoveries. The pack stays outside Git. The fixtures include repeated phrasings.
 
-The fresh synthetic suite has 24 cases across English, Hinglish, Hindi and Tamil. It scores completed actions separately from wrong proposals. The Gemini Flash-Lite comparison runs only on these fixtures. To reproduce it, run `node scripts/eval-unseen.mjs --gemini` with the key on stdin.
+The fresh synthetic suite has 24 cases across English, Hinglish, Hindi and Tamil. It scores completed actions separately from wrong proposals, unintended writes and provider failures. Run `node scripts/eval-unseen.mjs --gemini` with the private key on stdin or in `GEMINI_API_KEY` to evaluate the same Gemini adapter used by the hosted service. Running without `--gemini` measures the offline rules baseline.
 
-| Synthetic result | Local rules | Rules with Gemini fallback |
+| Synthetic result | Offline rules baseline | Gemini agent |
 | --- | ---: | ---: |
 | Completed actions | 13/20 | 20/20 |
-| Ambiguous controls handled without changing TMS | 4/4 | 4/4 |
+| Ambiguous requests with no wrong proposal or TMS write | 4/4 | 4/4 |
 | Wrong proposals | 0/51 | 0/51 |
 | Unintended writes | 0 | 0 |
 
-Gemini provided seven proposal candidates in the experiment. Customer confirmation, the TMS calls, and opt-outs remained in application code. The production service uses local rules. [Gemini unpaid service data terms](https://aistudio.google.com/docs/terms#unpaid-services)
+The Gemini run paced requests four seconds apart and received 24 usable decisions. Runtime provider quota or outages can still delay a turn. The customer gets a retry prompt when Gemini cannot answer.
 
 The fault-injection suite dropped the successful TMS response and killed the app during a retry for all five write types. After restart, repeated confirmations produced one TMS change and one final ops outcome per action. The load suite ingested 2,000 unique events and 65 duplicates across 42 pages, including injected rate limits and a temporary page outage. It peaked at 24 requests per rolling minute and found the oldest case through the same authenticated queue API used by the console.
 
@@ -92,7 +93,7 @@ Build the included Dockerfile on a container host. Run one instance with `HOST=0
 ## AI usage log
 
 - **Discovery.** Codex summarized the client materials, profiled 2,000 events and 300 conversations, and probed sandbox responses on synthetic shipments.
-- **Implementation.** Codex implemented the TMS integration, conversation rules, browser interfaces, tests and docs. The runtime uses local deterministic parsing and responses. Customer content stays out of third-party model calls.
-- **Verification.** Codex ran automated regressions, the full offline fixture replay, the synthetic Gemini comparison, and live sandbox and incognito checks. The live checks used synthetic shipments.
+- **Implementation.** Codex implemented the TMS integration, conversation agent, browser interfaces, tests and docs. Gemini selects the action and language from a minimized turn. Application code owns the approved replies, exact confirmation commands, PIN validation and TMS writes.
+- **Verification.** Codex ran automated regressions, the full offline fixture replay, synthetic Gemini evaluations and live sandbox checks. The live checks used synthetic shipments.
 
 [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md) · [Research](docs/research.md)

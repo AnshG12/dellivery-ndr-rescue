@@ -39,8 +39,8 @@ export function availableDates(now) {
   return [0, 1, 2, 3].map(offset => addDays(today, offset)).filter(date => validDate(date, now));
 }
 
-export function readTurn(raw, now) {
-  let text = raw.normalize('NFKC').toLowerCase().trim();
+export function readControl(raw) {
+  const text = raw.normalize('NFKC').toLowerCase().trim();
   if (requestsOptOut(text)) {
     return { kind: 'stop' };
   }
@@ -50,6 +50,13 @@ export function readTurn(raw, now) {
   if (/^(?:no|no thanks|change(?: it| slot| address)?|edit address|different slot|not correct|cancel (?:this|the) proposal)[.!\s]*$/.test(text)) {
     return { kind: 'change' };
   }
+  return { kind: 'unclear' };
+}
+
+export function readTurn(raw, now) {
+  const control = readControl(raw);
+  if (control.kind !== 'unclear') return control;
+  let text = raw.normalize('NFKC').toLowerCase().trim();
   const relativeWords = { 'நாளை மறுநாள்': 'parso', 'நாளை': 'kal', 'இன்று': 'aaj', 'परसों': 'parso', 'परसोंँ': 'parso', 'कल': 'kal', 'आज': 'aaj', 'காலை': 'morning', 'மதியம்': 'afternoon', 'மாலை': 'evening', 'सुबह': 'morning', 'दोपहर': 'afternoon', 'शाम': 'evening' };
   const scheduleClauses = clauses(text).map(part => part.replace(/நாளை\s+மறுநாள்|நாளை|இன்று|परसोंँ?|कल|आज|காலை|மதியம்|மாலை|सुबह|दोपहर|शाम/gu,
     word => ` ${relativeWords[word.replace(/\s+/g, ' ')]} `));

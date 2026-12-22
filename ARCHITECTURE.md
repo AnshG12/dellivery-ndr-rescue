@@ -9,6 +9,7 @@ flowchart LR
     P --> S[Conversation service]
     A --> S
     S --> D[(SQLite)]
+    S <-->|Masked turn and structured decision| G[Gemini]
     D --> W[Reminder and write recovery]
     W --> S
     S -->|Check PIN, apply confirmed operation| T
@@ -31,7 +32,9 @@ The customer link uses a capability token distinct from the eval conversation ID
 
 ## Conversation and writes
 
-NDR reason sets the opening. Local intent and language rules identify an address update, slot, prepaid switch, return or exception. Locale-specific templates present the proposed action. Only explicit customer confirmation can create a delivery mutation. STOP suppresses contact locally and records a TMS opt-out. Refund, discount, free delivery, abuse and unrelated turns use reviewed copy. Brand policy can constrain actions or languages and hand restricted requests to ops.
+NDR reason sets the opening. Gemini processes free-form customer turns and returns a structured decision, language, and delivery timing when supplied. The adapter masks contact information and common identifier patterns. For an address correction it sends the names of supplied fields and keeps the actual values local. The prompt includes the failed-attempt category and current proposal. Tenant credentials, shipment identifiers and stored addresses stay within the application and TMS.
+
+Locale-specific templates present the approved proposal. Explicit confirmation commands authorize a previously reviewed delivery mutation. The application handles STOP independently of Gemini and accepts clear opt-out intent identified by the model. Refund, discount, free delivery, abuse and unrelated turns use reviewed copy. Brand policy constrains actions and languages and can hand restricted requests to ops. A provider error clears the active proposal and asks the customer to resend so subsequent approval cannot apply an outdated request.
 
 The slot flow validates the date in IST and rejects Sundays. The address flow retains valid details when the PIN changes, checks syntax and TMS serviceability, and shows the exact draft only in the capability-scoped customer review. In the TMS, an address correction leaves the shipment in NDR. A prepaid switch initiates the official payment link and remains pending.
 
@@ -48,6 +51,6 @@ The dashboard counts contacted and resolved shipments once per tenant and AWB. O
 ## Trade-offs
 
 - **Single app and SQLite.** The deployment uses one replica for shared serialization, rate limiting and durable operations. A multi-replica rollout needs distributed leases and rate coordination.
-- **Deterministic language handling.** The current patterns cover the supplied conversations and supported slot formats. Review ambiguous and unseen local phrasing with desk operators before expanding rollout.
+- **Model interpretation with validated actions.** Gemini handles novel phrasing and chooses from a bounded set of decisions. The operator timeline records the decision category. The provider quota affects agent availability, and the free-tier sandbox uses synthetic data.
 - **Patient recovery of uncertain writes.** The operation ledger keeps the original request stable. Before production, confirm the upstream idempotency retention and how operators can correct a booked route.
 - **Web-chat pilot.** Contacted means the initial message was staged in the customer’s case. A production messaging provider supplies real outreach, delivery receipts and customer consent. Verified deliveries come from TMS status.

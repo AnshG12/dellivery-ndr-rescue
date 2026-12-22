@@ -7,11 +7,10 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { availableDates } from '../src/schedule.mjs';
 
-const appPath = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
+const appModule = new URL('../src/server.mjs', import.meta.url).href;
 const root = '/api/eval/conversations';
 const opsAuth = 'Basic ' + Buffer.from('operator:synthetic-test-password').toString('base64');
 const awb = 'RETRY-FIXTURE';
@@ -58,8 +57,11 @@ function tmsFixture(reason, action) {
 }
 
 async function startApp(t, env) {
-  const child = spawn(process.execPath, [appPath], {
-    env: { ...process.env, ...env, PORT: '0', HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'ignore']
+  const entrypoint = `import { createApp } from ${JSON.stringify(appModule)};
+    const { server } = createApp({agent: null});
+    server.listen(0, '127.0.0.1', () => console.log('http://127.0.0.1:' + server.address().port));`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', entrypoint], {
+    env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'ignore']
   });
   const exited = once(child, 'exit');
   async function stop() {

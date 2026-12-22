@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { geminiAgent } from '../src/agent.mjs';
 import { createApp } from '../src/server.mjs';
 import { readTurn, validDate } from '../src/schedule.mjs';
 import { TmsClient } from '../src/tms.mjs';
@@ -66,9 +67,9 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
   return { fetchImpl, writes, effects, pinChecks };
 }
 
-async function listen(t, mock, overrides = {}, testClock = clock) {
+async function listen(t, mock, overrides = {}, testClock = clock, agent) {
   const { server, store, conversations } = createApp({
-    clock: testClock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0,
+    clock: testClock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0, agent,
     env: {
       ENABLE_EVAL_API: '1', DB_PATH: ':memory:', APP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
       OPS_USERNAME: 'test-operator', OPS_PASSWORD: 'test-password', ...overrides
@@ -102,6 +103,63 @@ async function listen(t, mock, overrides = {}, testClock = clock) {
 }
 
 const open = request => request(startPath, { awb: fixture.awb, tms_api_key: fixture.apiKey });
+
+test('Gemini is the primary interpreter while explicit approval stays server-side', async t => {
+  const mock = mockTms();
+  const inputs = [];
+  let unavailable = false;
+  const agent = geminiAgent({ key: 'test-provider-key', fetchImpl: async (_url, options) => {
+    const request = JSON.parse(options.body);
+    inputs.push(JSON.parse(request.contents[0].parts[0].text));
+    if (unavailable) return new Response(null, { status: 429 });
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
+      decision: 'delivery', date: '2026-12-22', slot: 'afternoon', language: 'ta', confirmed: true
+    }) }] } }] });
+  } });
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const opened = await open(request);
+  const id = opened.data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const reply = await request(path, { text: 'Tomorrow afternoon. My name is Sample Person. Phone: 9876543210.' });
+  assert.match(reply.data.messages[0].text, /மதியம்/u);
+  assert.match(inputs[0].message, /Tomorrow afternoon/);
+  assert.doesNotMatch(JSON.stringify(inputs), /9876543210|Sample Person|TEST-AWB|test-tenant-key/);
+  assert.equal(mock.writes.length, 0);
+  assert.ok(store.timeline(id).some(event => event.event === 'Gemini interpreted message'));
+
+  unavailable = true;
+  await request(path, { text: 'Actually tomorrow morning instead.' });
+  await request(path, { text: 'Yes' });
+  assert.equal(mock.writes.length, 0, 'a failed revision invalidates the older proposal');
+  unavailable = false;
+  await request(path, { text: 'Tomorrow afternoon' });
+  await request(path, { text: 'Yes' });
+  assert.equal(inputs.length, 3, 'exact approvals bypass the model');
+  assert.equal(mock.writes.length, 1);
+  assert.equal(JSON.parse(mock.writes[0].payload).slot, 'afternoon');
+});
+
+test('Gemini routes address corrections without receiving address values', async t => {
+  const mock = mockTms({ address: true });
+  const messages = [];
+  const agent = geminiAgent({ key: 'test-provider-key', fetchImpl: async (_url, options) => {
+    messages.push(JSON.parse(JSON.parse(options.body).contents[0].parts[0].text).message);
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { text: '{"decision":"address","language":"en"}' }
+    ] } }] });
+  } });
+  const { request } = await listen(t, mock, {}, clock, agent);
+  const opened = await open(request);
+  const path = `${startPath}/${opened.data.conversation_id}/messages`;
+  await request(path, { text: 'Flat 2 Rose Building, landmark: Tower Library, PIN: 999999' });
+  await request(path, { text: '400021' });
+  assert.equal(mock.writes.length, 0);
+  assert.deepEqual(messages, ['Delivery details supplied: landmark, line1, pincode. Values are private.',
+    'Delivery details supplied: pincode. Values are private.']);
+  await request(path, { text: 'Yes' });
+  assert.equal(mock.writes.length, 1);
+  assert.equal(JSON.parse(mock.writes[0].payload).pincode, '400021');
+});
 
 test('exact eval contract, dates, browser chat and one booking under a lost response', async t => {
   const mock = mockTms({ dropFirst: true });

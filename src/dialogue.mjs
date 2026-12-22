@@ -28,6 +28,7 @@ const lines = {
     optedOut: 'You’ve opted out. We won’t send you any further messages.',
     reminder: 'This is a reminder from Dellivery about your delivery. Reply here if you’d like help.',
     handoff: 'A Dellivery operator can help with this request.',
+    retry: 'I couldn’t process that just now. Please send your request again.',
     checking: 'I’m with Dellivery support. I’m checking the shipment now.',
     addressHelp: 'Please send your house or flat number, a nearby landmark and the six-digit pincode.',
     thanks: 'Thank you.'
@@ -59,6 +60,7 @@ const lines = {
     optedOut: 'Aap opt out ho gaye hain. Ab hum aapko aur messages nahi bhejenge.',
     reminder: 'Dellivery ki taraf se delivery ka reminder. Help chahiye toh yahin reply kijiye.',
     handoff: 'Dellivery ka operator is request mein help kar sakta hai.',
+    retry: 'Abhi request samajh nahi paaye. Kripya apni request phir se bhejiye.',
     checking: 'Main Dellivery support se hoon. Shipment check kar raha hoon.',
     addressHelp: 'Apna ghar ya flat number, landmark aur 6-digit pincode bhejiye.',
     thanks: 'Shukriya.'
@@ -90,6 +92,7 @@ const lines = {
     optedOut: 'आपने संदेश बंद कर दिए हैं। हम आपको आगे संदेश नहीं भेजेंगे।',
     reminder: 'Dellivery की ओर से डिलीवरी की याद दिलाने का संदेश। मदद चाहिए तो यहीं जवाब दें।',
     handoff: 'Dellivery का ऑपरेटर इस अनुरोध में मदद कर सकता है।',
+    retry: 'अभी आपका अनुरोध समझ नहीं पाए। कृपया उसे दोबारा भेजें।',
     checking: 'मैं Dellivery सपोर्ट से हूँ। शिपमेंट की जाँच कर रहा हूँ।',
     addressHelp: 'घर या फ़्लैट का नंबर, पास की पहचान वाली जगह और छह अंकों वाला पिनकोड भेजें।',
     thanks: 'धन्यवाद।'
@@ -121,6 +124,7 @@ const lines = {
     optedOut: 'நீங்கள் செய்திகளை நிறுத்திவிட்டீர்கள். இனி உங்களுக்கு செய்தி அனுப்ப மாட்டோம்.',
     reminder: 'உங்கள் டெலிவரி குறித்து Dellivery நினைவூட்டல். உதவி வேண்டுமெனில் இங்கே பதிலளியுங்கள்.',
     handoff: 'Dellivery ஊழியர் இந்தக் கோரிக்கைக்கு உதவ முடியும்.',
+    retry: 'உங்கள் கோரிக்கையை இப்போது புரிந்துகொள்ள முடியவில்லை. மீண்டும் அனுப்புங்கள்.',
     checking: 'நான் Dellivery ஆதரவிலிருந்து பேசுகிறேன். உங்கள் ஆர்டரைச் சரிபார்க்கிறேன்.',
     addressHelp: 'வீடு அல்லது குடியிருப்பு எண், அருகில் உள்ள அடையாள இடம் மற்றும் ஆறு இலக்க பின்கோடை அனுப்புங்கள்.',
     thanks: 'நன்றி.'

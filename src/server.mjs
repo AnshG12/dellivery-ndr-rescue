@@ -2,6 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { geminiAgent } from './agent.mjs';
 import { AppError, brandPolicies, Conversations } from './conversations.mjs';
 import { Store } from './store.mjs';
 import { TmsClient, TmsError } from './tms.mjs';
@@ -63,12 +64,13 @@ function positive(value, fallback, name) {
 }
 
 export function createApp({
-  env = process.env, fetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000, interpretUnclear, tmsTiming
+  env = process.env, fetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000, tmsTiming,
+  agent = env.GEMINI_API_KEY ? geminiAgent({ key: env.GEMINI_API_KEY, model: env.GEMINI_MODEL }) : undefined
 } = {}) {
   const store = new Store(env.DB_PATH || 'data/rescue.sqlite', env.APP_ENCRYPTION_KEY || '');
   const tms = new TmsClient(env.TMS_BASE_URL || 'https://d2fx6o52qv8n2b.cloudfront.net', { fetchImpl, retryDelay, ...tmsTiming });
   const conversations = new Conversations(store, tms, {
-    clock, policies: brandPolicies(env.BRAND_POLICIES), interpretUnclear,
+    clock, policies: brandPolicies(env.BRAND_POLICIES), agent,
     reminderMinutes: positive(env.REMINDER_MINUTES, 60, 'REMINDER_MINUTES'),
     handoffMinutes: positive(env.HANDOFF_MINUTES, 30, 'HANDOFF_MINUTES')
   });
@@ -253,6 +255,7 @@ export function createApp({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (!process.env.GEMINI_API_KEY?.trim()) throw new Error('Set GEMINI_API_KEY to start the Gemini agent.');
   const { server } = createApp();
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
