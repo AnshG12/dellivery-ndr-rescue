@@ -2,6 +2,8 @@
 
 Pilot application for failed cash-on-delivery shipments. Dellivery’s TMS reports an NDR, the customer responds in a WhatsApp-style web chat, and the app writes the confirmed outcome back to the TMS. The ops desk can follow the timeline and take over.
 
+[Hosted pilot](https://dellivery-app-production.up.railway.app/) · [Ops console](https://dellivery-app-production.up.railway.app/ops)
+
 ## Setup
 
 Requires Node.js 22.16 or newer. The app has no npm dependencies.
@@ -48,7 +50,7 @@ The first route reads the NDR under the supplied tenant key. The second waits fo
 | Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
 | Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
 | Brand settings | Optional per-brand tone, languages and allowed actions in `BRAND_POLICIES`. |
-| Channel | Web-chat pilot and sandbox TMS. Public GitHub publication, a hosted URL, real customer messaging and voice calling are pending. |
+| Channel | Railway-hosted web chat and live sandbox TMS. Real customer messaging and voice calling are pending. |
 
 Reminder and handoff intervals default to 60 and 30 minutes. Shorter values can exercise the demo. `ENABLE_NDR_POLL` watches new NDRs for the configured tenant and reconciles delivery outcomes when the TMS exposes them. Set `PILOT_SPEND_INR` to attributable spend for the displayed cohort. The cost card is unavailable until both spend and a verified delivery are present.
 
@@ -65,7 +67,11 @@ The fixture replay uses the exact HTTP evaluation routes, a controllable clock, 
 
 Live checks used disposable sandbox shipments. Reschedule and address each produced one timeline entry per shipment. Hindi prepaid registered a payment-link request with status `PREPAID_PENDING`. Tamil refusal registered a single `RTO_CONFIRMED`. Fresh Chrome incognito flows exercised operator takeover, a human reply and STOP, alongside the earlier slot and address demos.
 
+On the Railway URL, both exact eval routes passed for reschedule and address correction. A separate booking in Chrome incognito produced one TMS timeline entry and one ops timeline entry. An existing chat remained available after the Railway service restarted.
+
 ## Deploy
+
+The hosted pilot runs the Docker image as one Railway replica with a persistent SQLite volume mounted at `/app/data`. The app listens on port `3000` and uses `/healthz` for its HTTP health check.
 
 Build the included Dockerfile on a container host. Run one instance with `HOST=0.0.0.0`, HTTPS at the host, a persistent writable volume at `DB_PATH`, stable `APP_ENCRYPTION_KEY`, and secret values stored in the host’s environment settings. Use `GET /healthz` for health checks. After deployment verify the public URL in an incognito window, sign in to ops, open a fresh chat link, and run both eval hooks against a separate live sandbox shipment. Keep the eval flag disabled outside the intended evaluation deployment.
 
