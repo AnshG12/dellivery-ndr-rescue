@@ -3,8 +3,8 @@ import { TmsError } from './tms.mjs';
 
 export function ndrPoller({ tms, store, conversations, key, clock, lookbackMinutes }) {
   const credentials = { key, scope: store.scopeFor(key) };
-  let scanner;
   let queue = [];
+  let nextPage;
   let running = false;
 
   return async function poll() {
@@ -12,26 +12,29 @@ export function ndrPoller({ tms, store, conversations, key, clock, lookbackMinut
     running = true;
     try {
       const now = clock().getTime();
-      const cutoff = now - lookbackMinutes * 60_000;
       if (!queue.length) {
-        scanner ??= tms.ndrPages(credentials, { status: 'open' });
-        const page = await scanner.next();
-        if (page.done) scanner = null;
-        else {
-          queue = page.value.filter(event => typeof event.ndr_id === 'string' && Date.parse(event.attempted_at) >= cutoff
-            && !store.byNdr(credentials.scope, event.ndr_id));
-        }
+        store.run('INSERT OR IGNORE INTO ndr_scans VALUES (?, 1, ?)', credentials.scope, now - lookbackMinutes * 60_000);
+        const scan = store.get('SELECT page, cutoff FROM ndr_scans WHERE scope = ?', credentials.scope);
+        const page = await tms.ndrPage(credentials, { status: 'open' }, scan.page);
+        nextPage = page.next_page;
+        queue = page.data.filter(event => typeof event.ndr_id === 'string' && Date.parse(event.attempted_at) >= scan.cutoff
+          && !store.byNdr(credentials.scope, event.ndr_id));
       }
 
-      for (let i = 0; i < 3 && queue.length; i++) {
+      for (let i = 0; i < 5 && queue.length; i++) {
         const event = queue[0];
         try {
-          if (Date.parse(event.attempted_at) >= cutoff) await conversations.ingest(event, credentials);
+          await conversations.ingest(event, credentials);
         } catch (error) {
           if (error instanceof TmsError && error.retryable) return;
           if (!(error instanceof AppError && [409, 422].includes(error.status))) throw error;
         }
         queue.shift();
+      }
+      // A restart can replay only the uncheckpointed page; stored NDR IDs dedupe it.
+      if (!queue.length) {
+        if (nextPage === null) store.run('DELETE FROM ndr_scans WHERE scope = ?', credentials.scope);
+        else store.run('UPDATE ndr_scans SET page = ? WHERE scope = ?', nextPage, credentials.scope);
       }
 
       for (const item of store.shipmentsToCheck(credentials.scope)) {
@@ -45,10 +48,6 @@ export function ndrPoller({ tms, store, conversations, key, clock, lookbackMinut
           }
         });
       }
-    } catch (error) {
-      // The next sweep starts at the first page after an upstream failure.
-      scanner = null;
-      throw error;
     } finally {
       running = false;
     }

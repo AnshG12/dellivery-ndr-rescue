@@ -226,6 +226,11 @@ async function ops() {
             </select>
           </div>
           <div id="queue"><p class="empty">Loading cases…</p></div>
+          <nav class="queue-pages" aria-label="Shipment queue pages" hidden>
+            <button id="previous-page" class="secondary" type="button">Previous</button>
+            <span id="page-label" class="subdued" aria-live="polite"></span>
+            <button id="next-page" class="secondary" type="button">Next</button>
+          </nav>
         </section>
         <section class="panel" id="timeline" aria-label="Shipment timeline">
           <header class="panel-head"><h2>Shipment timeline</h2></header>
@@ -248,29 +253,33 @@ async function ops() {
   const disposition = document.querySelector('#disposition');
   const ownership = document.querySelector('#ownership');
   const metrics = document.querySelector('#metrics');
+  const pages = document.querySelector('.queue-pages');
+  const previousPage = document.querySelector('#previous-page');
+  const nextPage = document.querySelector('#next-page');
+  const pageLabel = document.querySelector('#page-label');
   for (const [code, label] of Object.entries(reasonLabels)) reason.add(new Option(label, code));
   for (const [code, label] of Object.entries(statusLabels)) disposition.add(new Option(code === 'awaiting_details' ? 'Needs details' : label, code));
   let cases = [];
+  let page = 1;
+  let filtersVersion = 0;
+  let searchTimer;
   let selected = new URLSearchParams(location.search).get('case');
   let displayedQueue;
   let displayedDetail;
   let creating = false;
 
   function showQueue() {
-    const query = search.value.trim().toLowerCase();
-    const filtered = cases.filter(item => (!reason.value || reason.value === item.reason) && (!ownership.value || ownership.value === item.owner)
-      && (!disposition.value || disposition.value === item.state)
-      && (!query || item.awb.toLowerCase().includes(query) || item.brand.toLowerCase().includes(query)));
-    const key = JSON.stringify([selected, filtered]);
+    const key = JSON.stringify([selected, cases, page, search.value, reason.value, disposition.value, ownership.value]);
     if (displayedQueue === key) return;
     displayedQueue = key;
-    count.textContent = `${filtered.length} ${filtered.length === 1 ? 'case' : 'cases'}`;
-    if (filtered.length === 0) {
-      queue.replaceChildren(element('p', 'empty', cases.length ? 'No matching shipments.' : 'No shipments yet.'));
+    count.textContent = `${cases.length} ${cases.length === 1 ? 'case' : 'cases'}`;
+    if (cases.length === 0) {
+      const filtered = search.value || reason.value || disposition.value || ownership.value || page > 1;
+      queue.replaceChildren(element('p', 'empty', filtered ? 'No matching shipments.' : 'No shipments yet.'));
       return;
     }
     const list = element('ul', 'case-list');
-    for (const item of filtered) {
+    for (const item of cases) {
       const row = element('li');
       const button = element('button', 'case-row');
       const info = element('span');
@@ -371,11 +380,18 @@ async function ops() {
   }
 
   async function refresh() {
-    const data = await request('/api/ops/cases');
+    const version = filtersVersion;
+    const query = new URLSearchParams({ q: search.value.trim(), reason: reason.value, state: disposition.value, owner: ownership.value, page: String(page) });
+    const data = await request(`/api/ops/cases?${query}`);
+    if (version !== filtersVersion) return;
     form.hidden = !data.can_start;
     for (const selector of Object.keys(demoButtons)) document.querySelector(selector).hidden = !data.can_seed;
     if (!selected && data.cases.length) select(data.cases[0].id);
     cases = data.cases;
+    previousPage.disabled = data.page === 1;
+    nextPage.disabled = !data.has_next;
+    pages.hidden = data.page === 1 && !data.has_next;
+    pageLabel.textContent = `Page ${data.page}`;
     showQueue();
     const totals = data.metrics;
     const metricValues = [['Contacted', totals.contacted], ['Resolved', totals.resolved],
@@ -414,10 +430,16 @@ async function ops() {
   for (const [selector, reasonCode] of Object.entries(demoButtons)) {
     document.querySelector(selector).addEventListener('click', () => create('/api/ops/demo', { reason_code: reasonCode }));
   }
-  search.addEventListener('input', showQueue);
-  reason.addEventListener('change', showQueue);
-  disposition.addEventListener('change', showQueue);
-  ownership.addEventListener('change', showQueue);
+  function changePage(number, delay = 0) {
+    page = number;
+    filtersVersion++;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => refresh().catch(error => { status.textContent = error.message; }), delay);
+  }
+  search.addEventListener('input', () => changePage(1, 180));
+  for (const selectControl of [reason, disposition, ownership]) selectControl.addEventListener('change', () => changePage(1));
+  previousPage.addEventListener('click', () => changePage(Math.max(1, page - 1)));
+  nextPage.addEventListener('click', () => changePage(page + 1));
   form.addEventListener('submit', event => {
     event.preventDefault();
     create('/api/ops/cases', { awb: awb.value });

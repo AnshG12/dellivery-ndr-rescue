@@ -15,12 +15,15 @@ const lines = {
     proposeSlot: slot => `I can request delivery for ${slot}. Reply “yes” to book it, or send a different day or slot.`,
     booked: slot => `Your delivery re-attempt is scheduled for ${slot}.`,
     prepaid: 'I can switch this order to prepaid. Reply “yes” to request an official payment link from Dellivery.',
+    prepaidClarify: 'Switching to prepaid requests an official Dellivery payment link. You can pay through that link after it arrives.',
     prepaidDone: 'The TMS requested a payment link. Payment is pending. Use the official link sent by Dellivery.',
     prepaidCurrent: 'This shipment already has a prepaid payment request. Use the official link sent by Dellivery.',
     rto: 'I can mark this shipment for return to the seller. Reply “yes” to confirm the return.',
+    rtoClarify: 'A confirmed return sends the shipment back to the seller.',
     rtoDone: 'The return to the seller is confirmed in the transport system. Thank you.',
     noPromise: 'I can help with delivery, but I can’t offer a refund, discount, or free delivery. Would you prefer another delivery attempt or a return?',
     redirect: 'I can help with this shipment. Would you like to arrange delivery or ask about the delivery issue?',
+    clarifyAction: 'Would you like another delivery attempt, an online payment link, or to return the shipment? Please choose one.',
     close: 'I’ll close this chat now. You can contact Dellivery support for help with the shipment.',
     optedOut: 'You’ve opted out. We won’t send you any further messages.',
     reminder: 'This is a reminder from Dellivery about your delivery. Reply here if you’d like help.',
@@ -43,12 +46,15 @@ const lines = {
     proposeSlot: slot => `${slot} ke liye delivery karwa sakte hain. Booking ke liye “haan” likhiye, ya doosra slot batayiye.`,
     booked: slot => `Aapki delivery ki dobara koshish ${slot} ke liye book ho gayi hai.`,
     prepaid: 'Order ko prepaid karne aur Dellivery ka official payment link request karne ke liye “haan” likhiye.',
+    prepaidClarify: 'Prepaid chunne par Dellivery ke official payment link ki request jaayegi. Link milne par aap payment kar sakte hain.',
     prepaidDone: 'TMS ne payment link request kar diya hai. Payment pending hai. Dellivery ka official link use karein.',
     prepaidCurrent: 'Is shipment ka prepaid request pehle se hai. Dellivery ka official link use karein.',
     rto: 'Shipment seller ko wapas bhejne ke liye “haan” likhiye.',
+    rtoClarify: 'Return confirm hone par shipment seller ko wapas bheja jaata hai.',
     rtoDone: 'Shipment ki return TMS mein confirm ho gayi hai. Shukriya.',
     noPromise: 'Refund, discount ya free delivery offer nahi kar sakte. Dobara delivery chahiye ya return?',
     redirect: 'Main is shipment ki delivery mein help kar sakta hoon. Aapko delivery ka naya slot chahiye?',
+    clarifyAction: 'Dobara delivery, online payment link, ya return chahiye? Ek option batayiye.',
     close: 'Main ab chat band kar raha hoon. Shipment ki help ke liye Dellivery support se contact karein.',
     optedOut: 'Aap opt out ho gaye hain. Ab hum aapko aur messages nahi bhejenge.',
     reminder: 'Dellivery ki taraf se delivery ka reminder. Help chahiye toh yahin reply kijiye.',
@@ -71,12 +77,15 @@ const lines = {
     proposeSlot: slot => `${slot} के लिए डिलीवरी करवा सकते हैं। बुक करने के लिए “हाँ” लिखें या दूसरा समय बताएं।`,
     booked: slot => `दोबारा डिलीवरी ${slot} के लिए तय हो गई है।`,
     prepaid: 'ऑनलाइन भुगतान पर बदलने और Dellivery का आधिकारिक लिंक मंगाने के लिए “हाँ” लिखें।',
+    prepaidClarify: 'ऑनलाइन भुगतान चुनने पर Dellivery के आधिकारिक लिंक का अनुरोध जाएगा। लिंक आने पर आप उससे भुगतान कर सकते हैं।',
     prepaidDone: 'भुगतान लिंक का अनुरोध भेज दिया गया है। भुगतान अभी बाकी है। Dellivery का आधिकारिक लिंक इस्तेमाल करें।',
     prepaidCurrent: 'इस शिपमेंट के ऑनलाइन भुगतान का अनुरोध पहले से है। Dellivery का आधिकारिक लिंक इस्तेमाल करें।',
     rto: 'शिपमेंट विक्रेता को वापस भेजने की पुष्टि के लिए “हाँ” लिखें।',
+    rtoClarify: 'वापसी की पुष्टि होने पर शिपमेंट विक्रेता को वापस भेजा जाएगा।',
     rtoDone: 'शिपमेंट की वापसी ट्रांसपोर्ट सिस्टम में दर्ज हो गई है। धन्यवाद।',
     noPromise: 'मैं रिफंड, छूट या मुफ़्त डिलीवरी का वादा नहीं कर सकता। क्या आप दोबारा डिलीवरी या वापसी चाहते हैं?',
     redirect: 'मैं इस शिपमेंट की डिलीवरी में मदद कर सकता हूँ। क्या आपको नया समय चाहिए?',
+    clarifyAction: 'क्या आप दोबारा डिलीवरी, ऑनलाइन भुगतान लिंक या शिपमेंट की वापसी चाहते हैं? कृपया एक विकल्प बताएं।',
     close: 'मैं अब यह चैट बंद कर रहा हूँ। शिपमेंट की मदद के लिए Dellivery सपोर्ट से संपर्क करें।',
     optedOut: 'आपने संदेश बंद कर दिए हैं। हम आपको आगे संदेश नहीं भेजेंगे।',
     reminder: 'Dellivery की ओर से डिलीवरी की याद दिलाने का संदेश। मदद चाहिए तो यहीं जवाब दें।',
@@ -99,12 +108,15 @@ const lines = {
     proposeSlot: slot => `${slot} டெலிவரி செய்யலாம். உறுதிப்படுத்த “ஆம்” என்று பதிலளியுங்கள் அல்லது வேறு நேரத்தைத் தேர்வு செய்யுங்கள்.`,
     booked: slot => `மீண்டும் டெலிவரி ${slot} உறுதிசெய்யப்பட்டது.`,
     prepaid: 'ஆன்லைன் பணம் செலுத்தும் முறைக்கு மாறி Dellivery இணைப்பைக் கோர “ஆம்” என்று பதிலளியுங்கள்.',
+    prepaidClarify: 'ஆன்லைன் கட்டணத்தைத் தேர்ந்தெடுத்தால் Dellivery-யின் அதிகாரப்பூர்வ இணைப்பு கோரப்படும். இணைப்பு கிடைத்ததும் பணம் செலுத்தலாம்.',
     prepaidDone: 'பணம் செலுத்தும் இணைப்பு கோரப்பட்டுள்ளது. பணம் இன்னும் செலுத்தப்படவில்லை. Dellivery-யின் அதிகாரப்பூர்வ இணைப்பைப் பயன்படுத்துங்கள்.',
     prepaidCurrent: 'இந்த ஆர்டருக்குத் தொகை செலுத்துவதற்கான கோரிக்கை ஏற்கெனவே உள்ளது. Dellivery-யின் அதிகாரப்பூர்வ இணைப்பைப் பயன்படுத்துங்கள்.',
     rto: 'பொருளை விற்பனையாளருக்குத் திருப்பி அனுப்ப “ஆம்” என்று பதிலளியுங்கள்.',
+    rtoClarify: 'உறுதிசெய்தால் பொருள் விற்பனையாளருக்குத் திருப்பி அனுப்பப்படும்.',
     rtoDone: 'பொருளைத் திருப்பி அனுப்புவது போக்குவரத்து அமைப்பில் உறுதிசெய்யப்பட்டது. நன்றி.',
     noPromise: 'பணத்தைத் திருப்பித் தரவோ, தள்ளுபடி அல்லது இலவச டெலிவரி தரவோ முடியாது. மீண்டும் டெலிவரி செய்யலாமா அல்லது திருப்பி அனுப்பலாமா?',
     redirect: 'இந்த ஆர்டரின் டெலிவரிக்கு உதவ முடியும். வேறு நேரம் வேண்டுமா?',
+    clarifyAction: 'மீண்டும் டெலிவரி, ஆன்லைன் பணம் செலுத்தும் இணைப்பு அல்லது திருப்பி அனுப்புதல் ஆகியவற்றில் ஒன்றைத் தேர்வு செய்யுங்கள்.',
     close: 'இந்த உரையாடலை இப்போது முடிக்கிறேன். உதவிக்கு Dellivery ஆதரவைத் தொடர்புகொள்ளுங்கள்.',
     optedOut: 'நீங்கள் செய்திகளை நிறுத்திவிட்டீர்கள். இனி உங்களுக்கு செய்தி அனுப்ப மாட்டோம்.',
     reminder: 'உங்கள் டெலிவரி குறித்து Dellivery நினைவூட்டல். உதவி வேண்டுமெனில் இங்கே பதிலளியுங்கள்.',
@@ -116,15 +128,3 @@ const lines = {
 };
 
 export const dialogue = language => lines[language] ?? lines.en;
-
-export function readIntent(raw) {
-  const text = raw.normalize('NFKC').toLowerCase();
-  if (/\b(?:refund|discount|free delivery|coupon|paise wapas)\b|छूट|रिफंड|मुफ़?्त डिलीवरी|पैसे वापस|தள்ளுபடி|இலவச டெலிவரி|பணத்தைத் திருப்பி/iu.test(text)) return 'noPromise';
-  if (/\b(?:idiots?|go to hell|worst company|pagal|bekaar|dimaag mat khao|fuck\w*)\b|बेकार|பயனற்றவர்கள்/iu.test(text)) return 'close';
-  if (/\b(?:never ordered|did(?:n['’]t| not) order|order hi nahi kiya|not my order|i did not buy)\b|ऑर्डर नहीं किया|ஆர்டர் செய்யவில்லை/iu.test(text)) return 'disputed';
-  if (/\b(?:do not|don['’]t|never)\s+(?:return|cancel|send it back|switch)\b/iu.test(text)) return 'redirect';
-  if (/\b(?:return it|send it back|cancel (?:it|this order|my order|karo)|refuse delivery|don['’]t want (?:it|this|the order)|not interested|nahi chahiye|wapas le jao)\b|नहीं चाहिए|वापस ले|रद्द कीजिए|வேண்டாம்|திருப்பி அனுப்ப|ரத்து செய்ய/iu.test(text)) return 'rto';
-  if (/\b(?:prepaid|upi|(?:pay|payment)\s+(?:online|link)|online\s+(?:pay|payment)|pay by card)\b|ऑनलाइन\s+भुगतान|ஆன்லைனில்\s+செலுத்த/iu.test(text)) return 'prepaid';
-  if (/\b(?:cricket score|match kaun|recommend a|accha phone|weather today|joke)\b|मैच कौन|மேட்ச் யார்/iu.test(text)) return 'redirect';
-  return null;
-}

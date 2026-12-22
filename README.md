@@ -61,9 +61,23 @@ Run the automated regression suite.
 ```sh
 npm test
 npm run eval -- /path/to/sample_conversations.jsonl
+node scripts/eval-unseen.mjs
 ```
 
 The fixture replay uses the exact HTTP evaluation routes, a controllable clock, and a TMS double. All 300 pilot conversations matched their supplied outcomes, including 21 no-reply handoffs and 11 invalid-PIN recoveries. The pack stays outside Git. This measures supplied fixtures, which include repeated phrasings.
+
+The fresh synthetic suite has 24 cases across English, Hinglish, Hindi and Tamil. It scores completed actions separately from wrong proposals. The Gemini Flash-Lite comparison runs only on these fixtures. To reproduce it, run `node scripts/eval-unseen.mjs --gemini` with the key on stdin.
+
+| Synthetic result | Local rules | Rules with Gemini fallback |
+| --- | ---: | ---: |
+| Completed actions | 13/20 | 20/20 |
+| Ambiguous controls handled without changing TMS | 4/4 | 4/4 |
+| Wrong proposals | 0/51 | 0/51 |
+| Unintended writes | 0 | 0 |
+
+Gemini provided seven proposal candidates in the experiment. Customer confirmation, the TMS calls, and opt-outs remained in application code. The production service uses local rules. [Gemini unpaid service data terms](https://aistudio.google.com/docs/terms#unpaid-services)
+
+The fault-injection suite dropped the successful TMS response and killed the app during a retry for all five write types. After restart, repeated confirmations produced one TMS change and one final ops outcome per action. The load suite ingested 2,000 unique events and 65 duplicates across 42 pages, including injected rate limits and a temporary page outage. It peaked at 24 requests per rolling minute and found the oldest case through the same authenticated queue API used by the console.
 
 Live checks used disposable sandbox shipments. Reschedule and address each produced one timeline entry per shipment. Hindi prepaid registered a payment-link request with status `PREPAID_PENDING`. Tamil refusal registered a single `RTO_CONFIRMED`. Fresh Chrome incognito flows exercised operator takeover, a human reply and STOP, alongside the earlier slot and address demos.
 
@@ -79,6 +93,6 @@ Build the included Dockerfile on a container host. Run one instance with `HOST=0
 
 - **Discovery.** Codex summarized the client materials, profiled 2,000 events and 300 conversations, and probed sandbox responses on synthetic shipments.
 - **Implementation.** Codex implemented the TMS integration, conversation rules, browser interfaces, tests and docs. The runtime uses local deterministic parsing and responses. Customer content stays out of third-party model calls.
-- **Verification.** Codex ran automated regressions, the full offline fixture replay, and live sandbox and incognito checks. The live checks used synthetic shipments.
+- **Verification.** Codex ran automated regressions, the full offline fixture replay, the synthetic Gemini comparison, and live sandbox and incognito checks. The live checks used synthetic shipments.
 
 [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md) · [Research](docs/research.md)

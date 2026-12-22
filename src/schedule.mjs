@@ -41,8 +41,7 @@ export function availableDates(now) {
 
 export function readTurn(raw, now) {
   let text = raw.normalize('NFKC').toLowerCase().trim();
-  if (/^stop(?:\s+bhejna band karo)?[.!\s]*$/.test(text) || /^(?:please )?(?:unsubscribe|stop (?:messaging|contacting) me)[.!\s]*$/.test(text)
-    || /^(?:संदेश भेजना बंद करें|मैसेज बंद करो|செய்தி அனுப்புவதை நிறுத்துங்கள்)[.!।\s]*$/u.test(text)) {
+  if (requestsOptOut(text)) {
     return { kind: 'stop' };
   }
   if (/^(?:yes(?:,? (?:please|correct|that(?:'s| is) correct|book it|confirm))?|correct|confirm(?:ed| it| booking| address)?|book it|go ahead|ok(?:ay)?|sure|haan(?:,? (?:sahi hai|bilkul))?|theek hai|(?:जी\s+)?हाँ(?:,? सही है)?|ठीक है|ஆம்(?:,? சரி)?|சரி)[.!।\s]*$/u.test(text)) {
@@ -52,13 +51,19 @@ export function readTurn(raw, now) {
     return { kind: 'change' };
   }
   const relativeWords = { 'நாளை மறுநாள்': 'parso', 'நாளை': 'kal', 'இன்று': 'aaj', 'परसों': 'parso', 'परसोंँ': 'parso', 'कल': 'kal', 'आज': 'aaj', 'காலை': 'morning', 'மதியம்': 'afternoon', 'மாலை': 'evening', 'सुबह': 'morning', 'दोपहर': 'afternoon', 'शाम': 'evening' };
-  text = text.replace(/நாளை\s+மறுநாள்|நாளை|இன்று|परसोंँ?|कल|आज|காலை|மதியம்|மாலை|सुबह|दोपहर|शाम/gu,
-    word => ` ${relativeWords[word.replace(/\s+/g, ' ')]} `);
+  const scheduleClauses = clauses(text).map(part => part.replace(/நாளை\s+மறுநாள்|நாளை|இன்று|परसोंँ?|कल|आज|காலை|மதியம்|மாலை|सुबह|दोपहर|शाम/gu,
+    word => ` ${relativeWords[word.replace(/\s+/g, ' ')]} `));
+  const dayOrTime = /\b(?:tomorrow|today|kal|parso|aaj|morning|afternoon|evening|subah|dopahar|shaam|sham|sunday|monday|tuesday|wednesday|thursday|friday|saturday|\d{4}-\d{2}-\d{2})\b/;
+  const rejected = scheduleClauses.filter(part => dayOrTime.test(part) && (
+    /\b(?:not|except|avoid|no|don't|do not|cannot|can't|won't)\s+(?:(?:be available|be home|come|deliver|send|take it|receive it|make it|available|home)(?:\s+it)?\s+)?(?:(?:on|in|the|this)\s+)*\b(?:today|tomorrow|kal|parso|aaj|morning|afternoon|evening|subah|dopahar|shaam|sham|sunday|monday|tuesday|wednesday|thursday|friday|saturday|\d{4}-\d{2}-\d{2})\b/.test(part)
+    || /\b(?:doesn't work|won't work|isn't possible)\b|\b(?:mat (?:aana|bhej)|nahi chalega)\b|मत\s+(?:आना|भेज)|नहीं\s+चलेगा|வர\s+வேண்டாம்|வராதீர்கள்/u.test(part)
+  ));
+  text = scheduleClauses.filter(part => !rejected.includes(part)).join(' ');
 
   const today = todayInIndia(now);
   const dates = [...text.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)].map(match => match[0]);
-  const relative = /\b(day after tomorrow|tomorrow|today|parso|kal|aaj)\b/g;
-  const offsets = { 'day after tomorrow': 2, tomorrow: 1, today: 0, parso: 2, kal: 1, aaj: 0 };
+  const relative = /\b(day after(?: tomorrow)?|tomorrow|today|parso|kal|aaj)\b/g;
+  const offsets = { 'day after tomorrow': 2, 'day after': 2, tomorrow: 1, today: 0, parso: 2, kal: 1, aaj: 0 };
   for (const match of text.matchAll(relative)) dates.push(addDays(today, offsets[match[0]]));
   const currentDay = midnight(today).getUTCDay();
   for (const day of text.matchAll(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g)) {
@@ -72,10 +77,11 @@ export function readTurn(raw, now) {
     if (hour >= 8 && hour <= 21) slots.add(hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening');
   }
   const distinctDays = [...new Set(dates)];
-  if (distinctDays.length > 1 || slots.size > 1 || /\b(?:not|except|avoid|don['’]t|never)\b/.test(text) || /\bno\s+(?:delivery|morning|afternoon|evening)\b/.test(text)) {
-    return { kind: 'unclear' };
+  const date = distinctDays.length === 1 ? distinctDays[0] : undefined;
+  const slot = slots.size === 1 ? [...slots][0] : undefined;
+  if (distinctDays.length > 1 || slots.size > 1 || (rejected.length && !date && !slot)) {
+    return { kind: 'clarify_slot', date, slot };
   }
-  const date = distinctDays[0];
-  const slot = [...slots][0];
   return date || slot ? { kind: 'slot', date, slot } : { kind: 'unclear' };
 }
+import { clauses, requestsOptOut } from './intent.mjs';

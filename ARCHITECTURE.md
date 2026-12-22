@@ -39,11 +39,11 @@ Each confirmed write gets an immutable operation ID and body before network I/O.
 
 ## Ingestion and ops
 
-The poll worker follows `next_page` through the open feed, deduplicates by tenant and NDR ID, and opens only cases inside the configured lookback. Newer NDRs can supersede an unconfirmed proposal for the same shipment. A pending TMS write is reviewed before another case can act on that AWB. The worker also reads shipment status for applied rescue actions and records delivered outcomes once verified. Coverage and throughput depend on the shared sandbox rate budget.
+The poll worker follows `next_page` through the open feed and deduplicates by tenant and NDR ID. Each sweep stores its initial lookback cutoff and checkpoints after a page is processed. Rate limits and restarts can delay an eligible page without dropping it. Newer NDRs can supersede an unconfirmed proposal for the same shipment. A pending TMS write is reviewed before another case can act on that AWB. The worker also reads shipment status for applied rescue actions and records delivered outcomes once verified. Coverage and throughput depend on the shared sandbox rate budget.
 
 A case with no customer response gets one durable reminder and transfers to ops after the handoff interval. Ownership is serialized with customer turns and reminder dispatch. Operator takeover pauses new automatic dialogue and opens approved replies. Customer messages received during takeover are visible in the restricted conversation panel. Earlier confirmed TMS operations can still settle, with their result visible to ops.
 
-The dashboard counts contacted and resolved shipments once per tenant and AWB. Resolved includes applied dispositions or opt-out. Verified rescue rate is delivered shipments after an intervention divided by contacted shipments. Median resolution is failed attempt to first applied disposition, with timing measured per NDR case. The rupee metric divides attributable configured spend by verified delivered rescues.
+The dashboard counts contacted and resolved shipments once per tenant and AWB. Ops search and filters run against the full database before pagination. Resolved includes applied dispositions or opt-out. Verified rescue rate is delivered shipments after an intervention divided by contacted shipments. Median resolution is failed attempt to first applied disposition, with timing measured per NDR case. The rupee metric divides attributable configured spend by verified delivered rescues.
 
 ## Trade-offs
 

@@ -63,12 +63,12 @@ function positive(value, fallback, name) {
 }
 
 export function createApp({
-  env = process.env, fetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000
+  env = process.env, fetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000, interpretUnclear, tmsTiming
 } = {}) {
   const store = new Store(env.DB_PATH || 'data/rescue.sqlite', env.APP_ENCRYPTION_KEY || '');
-  const tms = new TmsClient(env.TMS_BASE_URL || 'https://d2fx6o52qv8n2b.cloudfront.net', { fetchImpl, retryDelay });
+  const tms = new TmsClient(env.TMS_BASE_URL || 'https://d2fx6o52qv8n2b.cloudfront.net', { fetchImpl, retryDelay, ...tmsTiming });
   const conversations = new Conversations(store, tms, {
-    clock, policies: brandPolicies(env.BRAND_POLICIES),
+    clock, policies: brandPolicies(env.BRAND_POLICIES), interpretUnclear,
     reminderMinutes: positive(env.REMINDER_MINUTES, 60, 'REMINDER_MINUTES'),
     handoffMinutes: positive(env.HANDOFF_MINUTES, 30, 'HANDOFF_MINUTES')
   });
@@ -146,9 +146,18 @@ export function createApp({
       if (path === '/ops' || path.startsWith('/api/ops/')) {
         if (!authorize(request, response)) return;
         if (method === 'GET' && path === '/api/ops/cases') {
+          const params = new URL(request.url, 'http://localhost').searchParams;
+          const page = Number(params.get('page') ?? 1);
+          if (!Number.isSafeInteger(page) || page < 1 || page > 100_000) throw new AppError(400, 'Invalid queue page.');
+          const pageSize = 50;
+          const rows = store.recentCases({
+            query: (params.get('q') ?? '').trim().toLowerCase().slice(0, 100),
+            reason: params.get('reason') ?? '', state: params.get('state') ?? '', owner: params.get('owner') ?? '',
+            offset: (page - 1) * pageSize, limit: pageSize + 1
+          });
           const metrics = store.metrics();
           return reply(response, 200, {
-            cases: store.recentCases(), metrics: { ...metrics,
+            cases: rows.slice(0, pageSize), page, has_next: rows.length > pageSize, metrics: { ...metrics,
               cost_per_rescued_inr: pilotSpend !== null && metrics.rescued ? pilotSpend / metrics.rescued : null
             }, can_start: Boolean(env.TMS_API_KEY), can_seed: seededDemo
           });

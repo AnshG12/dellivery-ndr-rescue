@@ -13,12 +13,14 @@ const minute = 60_000;
 export class TmsClient {
   #budgets = new Map();
 
-  constructor(origin, { fetchImpl = fetch, maxPerMinute = 24, retryDelay = 250, timeout = 4500 } = {}) {
+  constructor(origin, { fetchImpl = fetch, maxPerMinute = 24, retryDelay = 250, timeout = 4500, now = Date.now, wait = sleep } = {}) {
     this.origin = new URL(origin).origin;
     this.fetch = fetchImpl;
     this.maxPerMinute = maxPerMinute;
     this.retryDelay = retryDelay;
     this.timeout = timeout;
+    this.now = now;
+    this.wait = wait;
   }
 
   async #reserve(scope, deadline) {
@@ -27,7 +29,7 @@ export class TmsClient {
     }
     const budget = this.#budgets.get(scope);
     while (true) {
-      const now = Date.now();
+      const now = this.now();
       budget.starts = budget.starts.filter(start => now - start < minute);
       const nextWindow = budget.starts.length >= this.maxPerMinute ? budget.starts[0] + minute : now;
       const nextStart = Math.max(nextWindow, budget.blockedUntil);
@@ -36,11 +38,11 @@ export class TmsClient {
         budget.starts.push(now);
         return budget;
       }
-      await sleep(nextStart - now);
+      await this.wait(nextStart - now);
     }
   }
 
-  async request(path, { key, scope, body, operationKey, onAttempt, deadline = Date.now() + 22_000 }) {
+  async request(path, { key, scope, body, operationKey, onAttempt, deadline = this.now() + 22_000 }) {
     const headers = { authorization: `Bearer ${key}`, accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (operationKey) headers['idempotency-key'] = operationKey;
@@ -55,15 +57,15 @@ export class TmsClient {
           headers,
           body,
           redirect: 'error',
-          signal: AbortSignal.timeout(Math.max(1, Math.min(this.timeout, deadline - Date.now())))
+          signal: AbortSignal.timeout(Math.max(1, Math.min(this.timeout, deadline - this.now())))
         });
         if (response.ok) return await response.json();
         if (response.status === 429) {
           const retryAfter = response.headers.get('retry-after');
           const seconds = retryAfter && /^\d+(\.\d+)?$/.test(retryAfter)
             ? Number(retryAfter) * 1000
-            : Date.parse(retryAfter ?? '') - Date.now();
-          budget.blockedUntil = Math.max(budget.blockedUntil, Date.now() + (Number.isFinite(seconds) ? Math.max(0, seconds) : minute));
+            : Date.parse(retryAfter ?? '') - this.now();
+          budget.blockedUntil = Math.max(budget.blockedUntil, this.now() + (Number.isFinite(seconds) ? Math.max(0, seconds) : minute));
         }
         failure = new TmsError(response.status, response.status === 429 || response.status >= 500);
         await response.body?.cancel().catch(() => {});
@@ -72,20 +74,25 @@ export class TmsClient {
       }
       if (!failure.retryable || attempt === 3) throw failure;
       const delay = this.retryDelay * 2 ** attempt + Math.random() * this.retryDelay;
-      if (Date.now() + delay >= deadline) throw failure;
-      await sleep(delay);
+      if (this.now() + delay >= deadline) throw failure;
+      await this.wait(delay);
     }
+  }
+
+  async ndrPage(credentials, query, page) {
+    const params = new URLSearchParams({ ...query, page: String(page), per_page: '50' });
+    const result = await this.request(`/v1/ndr?${params}`, credentials);
+    if (!Array.isArray(result?.data)
+      || (result.next_page !== null && (!Number.isSafeInteger(result.next_page) || result.next_page <= page))) {
+      throw new TmsError(502, true);
+    }
+    return result;
   }
 
   async *ndrPages(credentials, query = {}) {
     let page = 1;
-    const seen = new Set();
     while (page !== null) {
-      if (!Number.isSafeInteger(page) || page < 1 || seen.has(page)) throw new TmsError(502, true);
-      seen.add(page);
-      const params = new URLSearchParams({ ...query, page: String(page), per_page: '50' });
-      const result = await this.request(`/v1/ndr?${params}`, credentials);
-      if (!Array.isArray(result?.data)) throw new TmsError(502, true);
+      const result = await this.ndrPage(credentials, query, page);
       yield result.data;
       page = result.next_page;
     }

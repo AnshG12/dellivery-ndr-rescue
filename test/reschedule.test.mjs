@@ -15,7 +15,7 @@ const fixture = { awb: 'TEST-AWB', apiKey: 'test-tenant-key' };
 const clock = () => new Date('2026-12-21T11:00:00+05:30');
 const opsAuth = 'Basic ' + Buffer.from('test-operator:test-password').toString('base64');
 
-function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, unavailablePin = null, reason } = {}) {
+function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, unavailablePin = null, rejectAddressPin = null, reason } = {}) {
   const writes = [];
   const effects = new Map();
   const pinChecks = [];
@@ -48,6 +48,7 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
 
     const action = url.pathname.split('/').at(-1);
     const payload = JSON.parse(options.body);
+    if (action === 'address' && payload.pincode === rejectAddressPin) return Response.json({}, { status: 422 });
     const result = {
       address: { status: 'NDR', address: payload },
       reattempt: { status: 'REATTEMPT_SCHEDULED', next_attempt: payload },
@@ -246,8 +247,51 @@ test('Sunday, out-of-window and ambiguous slot text', () => {
   assert.equal(validDate('2026-12-27', saturday), false);
   assert.equal(validDate('2026-12-29', saturday), true);
   assert.equal(validDate('2026-12-30', saturday), false);
-  assert.deepEqual(readTurn('not tomorrow morning', saturday), { kind: 'unclear' });
-  assert.deepEqual(readTurn('Tomorrow morning or evening', saturday), { kind: 'unclear' });
+  assert.equal(readTurn('not tomorrow morning', saturday).kind, 'clarify_slot');
+  assert.equal(readTurn('Tomorrow morning or evening', saturday).kind, 'clarify_slot');
+});
+
+test('negated return and missed-delivery context preserve the requested forward slot', async t => {
+  const mock = mockTms({ reason: 'CUSTOMER_REFUSED' });
+  const { request } = await listen(t, mock);
+  const id = (await open(request)).data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const turn = async text => (await request(path, { text })).data.messages.at(-1)?.text;
+  assert.match(await turn('I don’t want to return it. Please deliver tomorrow morning'), /morning/);
+  assert.match(await turn('I was not home'), /morning/);
+  assert.equal(mock.writes.length, 0);
+  await turn('Yes');
+  assert.equal(mock.writes.length, 1);
+  assert.match(mock.writes[0].path, /reattempt$/);
+  assert.equal(JSON.parse(mock.writes[0].payload).slot, 'morning');
+});
+
+test('conflicting actions and delivery times ask for a choice and invalidate stale consent', async t => {
+  const mock = mockTms();
+  const { request } = await listen(t, mock);
+  const id = (await open(request)).data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const turn = async text => (await request(path, { text })).data.messages.at(-1)?.text;
+  await turn('Tomorrow morning, please');
+  assert.match(await turn('Tomorrow morning or evening?'), /Which slot/);
+  await turn('Yes');
+  assert.match(await turn('I could pay online or return it'), /choose one/);
+  await turn('Yes');
+  assert.equal(mock.writes.length, 0);
+});
+
+test('a stop request takes priority over shipment intent, while asking about STOP is harmless', async t => {
+  const mock = mockTms();
+  const { request } = await listen(t, mock);
+  const id = (await open(request)).data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  await request(path, { text: 'What does STOP mean?' });
+  await request(path, { text: 'Please don’t stop messaging me.' });
+  assert.equal(mock.writes.length, 0);
+  await request(path, { text: 'I still want the delivery, but please stop sending me these messages.' });
+  assert.equal(mock.writes.length, 1);
+  assert.match(mock.writes[0].path, /opt-out$/);
+  assert.deepEqual((await request(path, { text: 'Tomorrow morning' })).data.messages, []);
 });
 
 test('prepaid and disputed-order returns await consent and dedupe TMS writes', async t => {
@@ -383,4 +427,69 @@ test('a newer NDR for the same shipment supersedes an unconfirmed proposal', asy
   assert.equal(writes.length, 1);
   assert.equal(writes[0].slot, 'afternoon');
   assert.equal(store.metrics().contacted, 1);
+});
+
+test('prepaid and return clarifications are saved and keep the pending proposal', async t => {
+  for (const [reason, first, question, answer] of [
+    ['COD_NOT_READY', 'Can I pay online instead?', 'Will I get a link tomorrow?', /official Dellivery payment link/],
+    ['CUSTOMER_REFUSED', 'Return it please.', 'What happens after the return?', /back to the seller/]
+  ]) {
+    const mock = mockTms({ reason });
+    const { request } = await listen(t, mock);
+    const id = (await open(request)).data.conversation_id;
+    const turn = text => request(`${startPath}/${id}/messages`, { text });
+    await turn(first);
+    const before = await request(`/api/ops/cases/${id}`, undefined, opsAuth);
+    const token = before.data.chat_path.split('#').at(-1);
+    const reply = (await turn(question)).data.messages[0].text;
+    assert.match(reply, answer);
+    const chat = (await request(`/api/chat/${token}`)).data;
+    assert.equal(chat.state, 'awaiting_confirmation');
+    assert.equal(chat.messages.at(-1).text, reply);
+    const after = (await request(`/api/ops/cases/${id}`, undefined, opsAuth)).data;
+    assert.ok(after.timeline.some(entry => entry.event === 'Agent message' && entry.detail === reply));
+    assert.equal(mock.writes.length, 0);
+    await turn('Yes');
+    assert.equal(mock.effects.size, 1);
+  }
+});
+
+test('a rejected address write allows a corrected PIN and a fresh confirmation', async t => {
+  const mock = mockTms({ address: true, rejectAddressPin: '400021' });
+  const { request } = await listen(t, mock);
+  const id = (await open(request)).data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const turn = async text => (await request(path, { text })).data.messages[0].text;
+  await turn('House 27, Private Test Lane, Near Test Park, PIN 400021');
+  assert.match(await turn('Yes'), /could not save/);
+  assert.equal(mock.effects.size, 0);
+  assert.match(await turn('560038'), /House 27, Private Test Lane, Test Park, Mumbai 560038/);
+  assert.equal(mock.effects.size, 0);
+  assert.match(await turn('Yes'), /address has been updated/);
+  assert.equal(mock.effects.size, 1);
+  const writes = mock.writes.map(write => JSON.parse(write.payload).pincode);
+  assert.deepEqual(writes, ['400021', '560038']);
+  const ops = (await request(`/api/ops/cases/${id}`, undefined, opsAuth)).data;
+  assert.equal(ops.state, 'address_updated');
+  assert.equal(ops.timeline.filter(entry => entry.event === 'Address updated').length, 1);
+});
+
+test('manual takeover pauses the pending agent confirmation and reminder', async t => {
+  let now = clock().getTime();
+  const mock = mockTms({ reason: 'COD_NOT_READY' });
+  const { request, conversations } = await listen(t, mock, {}, () => new Date(now));
+  const id = (await open(request)).data.conversation_id;
+  const ops = `/api/ops/cases/${id}`;
+  const turn = text => request(`${startPath}/${id}/messages`, { text });
+  await turn('Can I pay online instead?');
+  const takeover = await request(ops + '/ownership', { owner: 'ops' }, opsAuth);
+  assert.equal(takeover.data.owner, 'ops');
+  const agentCount = takeover.data.messages.filter(entry => entry.actor === 'agent').length;
+  assert.deepEqual((await turn('Yes, correct')).data.messages, []);
+  now += 120 * 60_000;
+  await conversations.processReminders();
+  const details = (await request(ops, undefined, opsAuth)).data;
+  assert.equal(details.messages.filter(entry => entry.actor === 'agent').length, agentCount);
+  assert.equal(details.timeline.some(entry => entry.event === 'Reminder sent'), false);
+  assert.equal(mock.writes.length, 0);
 });

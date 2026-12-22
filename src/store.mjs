@@ -58,6 +58,11 @@ export class Store {
         checked_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS suppressions (contact_key TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS ndr_scans (
+        scope TEXT PRIMARY KEY,
+        page INTEGER NOT NULL,
+        cutoff INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS private_messages (
         seq INTEGER PRIMARY KEY REFERENCES messages(seq),
         encrypted_text TEXT NOT NULL
@@ -230,11 +235,16 @@ export class Store {
       Date.now(), oldest);
   }
 
-  recentCases() {
-    return this.all(`SELECT id, awb, brand, reason, CASE WHEN suppressions.contact_key IS NULL THEN state ELSE 'opted_out' END state,
-      created_at, proposed_date, proposed_slot, owner, language, delivery_status
+  recentCases({ query = '', reason = '', state = '', owner = '', offset = 0, limit = 50 } = {}) {
+    return this.all(`WITH queue AS (
+      SELECT id, awb, brand, reason, CASE WHEN suppressions.contact_key IS NULL THEN state ELSE 'opted_out' END state,
+        created_at, proposed_date, proposed_slot, owner, language, delivery_status
       FROM cases JOIN case_controls ON case_id = id LEFT JOIN suppressions ON suppressions.contact_key = case_controls.contact_key
-      ORDER BY owner = 'ops' DESC, created_at DESC LIMIT 500`);
+    ) SELECT * FROM queue
+      WHERE (? = '' OR instr(lower(awb), ?) > 0 OR instr(lower(brand), ?) > 0)
+        AND (? = '' OR reason = ?) AND (? = '' OR state = ?) AND (? = '' OR owner = ?)
+      ORDER BY owner = 'ops' DESC, created_at DESC, id DESC LIMIT ? OFFSET ?`,
+    query, query, query, reason, reason, state, state, owner, owner, limit, offset);
   }
 
   dueContacts(now) {
