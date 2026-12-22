@@ -51,6 +51,35 @@ function mayIntroducePerson(text) {
   });
 }
 
+const parcel = String.raw`(?:parcel|package|shipment|delivery|order)`;
+const transferVerb = String.raw`\b(?:deliver|give|hand|leave|drop|bring|send|pass|return)`;
+const contact = /\b(?:call|ring|contact|phone|text|message|whatsapp|ping|talk to|speak to)\s+\p{L}|\b(?:call|ring|contact|text|message|ping)$|^(?:please )?phone$/u;
+const spokenRecipient = /\b(?:tell|ask)\s+(?!(?:me|us|about|when|where|what|why|how|if)\b)\p{L}/u;
+const handoff = new RegExp(String.raw`${transferVerb}\b.*\b(?:to|with|for)\s+\p{L}|\b(?:taken|received|collected|signed for)\s+by\s+\p{L}`, 'u');
+const assignedRecipient = new RegExp(String.raw`\b${parcel}\s+(?:is|will be|should be|can be)\s+(?:for|with)\s+\p{L}`, 'u');
+const indirectHandoff = new RegExp(String.raw`${transferVerb}\s+(?!(?:a|an|the|this|that|my|your|our)\s)\p{L}[\p{L}\p{M}']*(?:\s+(?:a|the|this|that|my|your|our))?\s+${parcel}\b`, 'u');
+const receipt = /(?:^|\s)(?:([\p{L}\p{M}']+)\s+)?(?:(?:will|can|could|should|would)\s+)?(?:take|takes|receive|receives|accept|accepts|collect|collects|sign for|pick up)\b/gu;
+const pronouns = new Set(['i', 'we', 'you', 'he', 'she', 'they']);
+
+function mayNameContactOrRecipient(text) {
+  return text.split(/[.!?;,।\n]+/u).some(fragment => {
+    const clause = fragment.trim();
+    // A noun can look like a command after punctuation and case normalization.
+    const pastContact = /^(?:sorry )?i (?:missed|answered) (?:a|the|your) call$|^(?:sorry )?phone band tha$/u.test(clause);
+    if ((!pastContact && contact.test(clause)) || spokenRecipient.test(clause)) return true;
+    if (handoff.test(clause) || assignedRecipient.test(clause) || indirectHandoff.test(clause)) return true;
+
+    // Permit a clear pronoun as the receiver. Any other subject, including an
+    // omitted subject, could be an alternate recipient whose name is allowlisted.
+    for (const match of clause.matchAll(receipt)) {
+      if (!pronouns.has(match[1])) return true;
+    }
+    return /(?:फ़ोन|फोन|कॉल)\s+(?:कर\p{L}*|कीजिए|दीजिए)|(?:को|से)\s+(?:फ़ोन|फोन|कॉल|बात)|(?:सामान|पार्सल|शिपमेंट)\s+(?:लेने वाला|लेगा|लेगी|ले लीजिए)|(?:को)\s+(?:यह\s+)?(?:सामान|पार्सल)\s+(?:दे|भेज)/u.test(clause)
+      || /\b(?:call|phone|message)\s+(?:kar|karo|karna|kijiye)\b|\b(?:parcel|package|order)\s+\p{L}+\s+ko\b|\b\p{L}+\s+ko\s+(?:parcel|package|order)\b/u.test(clause)
+      || /அழைக்க\p{L}*|அழையுங்கள்|கூப்பிடு|போன்\s+(?:செய்யுங்கள்|செய்ய|செய்)|(?:பொருளை|பார்சலை|டெலிவரி)\s+(?:பெற|வாங்கு|கொள்ள)/u.test(clause);
+  });
+}
+
 export function supportText(raw) {
   const normalized = raw.normalize('NFKC').toLowerCase().replace(/[’‘]/gu, "'");
   // Self-introductions are unsafe even when a name is also a vocabulary word.
@@ -72,7 +101,7 @@ export function promptInput({ text, addressFields = [], language, reason, expect
   const message = suppliedFields.length
     ? `Delivery details supplied: ${suppliedFields.join(', ')}. Values are private.`
     : supportText(text);
-  if (!message) return null;
+  if (!message || (!suppliedFields.length && mayNameContactOrRecipient(message))) return null;
   return {
     language: languages.includes(language) ? language : 'en',
     reason: reasons.includes(reason) ? reason : undefined,

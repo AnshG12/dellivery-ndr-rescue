@@ -198,6 +198,62 @@ test('Gemini request bodies and logs exclude multilingual customer identifiers',
   }
 });
 
+test('Gemini withholds names used as contact targets and alternate recipients', async t => {
+  const logs = [];
+  for (const method of ['log', 'warn', 'error']) t.mock.method(console, method, (...args) => logs.push(args));
+  const bodies = [];
+  let withheld = 0;
+  const agent = geminiAgent({ key: 'synthetic-model-secret', onWithheld: () => withheld++, fetchImpl: async (_url, options) => {
+    bodies.push(options.body);
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { text: '{"decision":"question","language":"en"}' }
+    ] } }] });
+  } });
+  const mock = mockTms();
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const { data: opened } = await open(request);
+  const path = `${startPath}/${opened.conversation_id}/messages`;
+  const instructions = [
+    'Please call Will tomorrow',
+    'Will will take the parcel tomorrow',
+    'Please tell Will to be home tomorrow.',
+    'Morning can accept the delivery',
+    'Evening can take it.',
+    'Morning will receive tomorrow.',
+    'Please give Morning the parcel tomorrow',
+    'Return the parcel to Morning.',
+    'The shipment will be with Evening.',
+    'Could you leave the parcel for Evening?',
+    'कृपया कल को फ़ोन कर दीजिए।',
+    'कल सामान लेने वाला है।',
+    'Kal ko call karo. Subah bhej do.',
+    'Parcel Aaj ko bhej do.',
+    'மாலை போன் செய்யுங்கள்.',
+    'மாலை பொருளை கொள்ள வேண்டும்.',
+    'Please deliver the parcel to மாலை tomorrow.',
+    'कल will receive the parcel tomorrow.'
+  ];
+  for (const text of instructions) {
+    const response = await request(path, { text });
+    assert.equal(response.status, 200);
+    assert.ok(response.data.messages.length, 'local handling replies or asks a question');
+    assert.equal(bodies.length, 0, 'a possible name must never enter a provider request');
+  }
+  assert.equal(withheld, instructions.length);
+  assert.equal(mock.writes.length, 0);
+
+  for (const text of ['Will it arrive tomorrow?', 'Will I receive the parcel tomorrow?', 'I missed the call. Please deliver tomorrow.']) {
+    assert.equal((await request(path, { text })).status, 200);
+  }
+  const outgoing = bodies.map(body => JSON.parse(JSON.parse(body).contents[0].parts[0].text).message);
+  assert.deepEqual(outgoing, ['will it arrive tomorrow ?', 'will i receive the parcel tomorrow ?', 'i missed the call . please deliver tomorrow .']);
+  const captured = JSON.stringify({ bodies, logs, transcript: store.messages(opened.conversation_id), timeline: store.timeline(opened.conversation_id) }).toLowerCase();
+  for (const value of [...instructions, 'synthetic-model-secret']) {
+    assert.ok(!captured.includes(value.toLowerCase()), 'private example or credential leaked');
+  }
+  assert.doesNotMatch(JSON.stringify(logs), /\b(?:Will|Morning|Evening|Aaj)\b|कल|மாலை/iu, 'a name alone must stay out of process logs');
+});
+
 test('directed Hinglish abuse closes locally without a disposition', async t => {
   for (const text of ['Tum sab bilkul nikamme ho. Ab bas.', 'Pagal ho kya? Baar baar notifications kyun?',
     'Aap log ekdum bewakoof ho. Kal morning.']) {
