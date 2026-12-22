@@ -1,6 +1,7 @@
 import { addressCopy, addressLanguage, addressPayload, addressReview, nextAddressField, readAddress } from './address.mjs';
 import { dialogue, languages, outcomes } from './dialogue.mjs';
-import { readIntent } from './intent.mjs';
+import { readFallback } from './fallback.mjs';
+import { isDirectedAbuse, readIntent } from './intent.mjs';
 import { availableDates, readControl, readTurn, slotLabel, todayInIndia, validDate } from './schedule.mjs';
 import { TmsError } from './tms.mjs';
 
@@ -409,6 +410,10 @@ export class Conversations {
         throw new AppError(409, 'This request requires review in the ops timeline.');
       }
 
+      if (isDirectedAbuse(text)) {
+        return this.#respond(id, 'Sent an abusive message.', dialogue(item.language).close, 'closed');
+      }
+
       let detected;
       let decision;
       const addressFlow = item.reason === addressReason && (!item.pending_action || item.pending_action === 'address');
@@ -421,24 +426,43 @@ export class Conversations {
           expectedAddressField: draft ? nextAddressField(draft) : undefined,
           pendingAction: item.pending_action ?? (draft && item.state === 'awaiting_confirmation' ? 'address' : null),
           proposedDate: item.proposed_date, proposedSlot: item.proposed_slot,
-          today: todayInIndia(now), dates: availableDates(now) });
+          today: todayInIndia(now) });
         if (this.store.suppressed(item.contact_key)) return [];
-        if (!result) {
-          this.store.event(id, 'Gemini unavailable', 'The message needs to be resent to the agent.');
-          return this.#respond(id, 'Sent a delivery message.', dialogue(item.language).retry, 'awaiting_details');
+        if (result) {
+          decision = result.decision;
+          item.language = this.#language(item.brand, result.language);
+          this.store.run('UPDATE case_controls SET language = ? WHERE case_id = ?', item.language, id);
+          this.store.event(id, 'Gemini interpreted message', decision);
+          if (decision === 'opt_out') {
+            const copy = dialogue(item.language);
+            if (readIntent(text) === 'close') return this.#respond(id, 'Sent an abusive message.', copy.close, 'closed');
+            return this.#respond(id, 'Asked about messaging preferences.', copy.confirmOptOut, 'awaiting_details');
+          }
+          if (decision === 'human') return this.#handoff(item, dialogue(item.language).handoff);
+          detected = agentIntents[decision];
+          if (decision === 'delivery') turn = { kind: 'slot', date: result.date, slot: result.slot };
+        } else {
+          const fallback = readFallback(text, now, parsed);
+          // Revoke any approval target before processing the replacement turn.
+          // Even a known fallback intent needs a freshly presented proposal.
+          if (item.state === 'awaiting_confirmation') {
+            this.store.transaction(() => {
+              this.store.run("UPDATE cases SET state = 'awaiting_details', proposed_date = NULL, proposed_slot = NULL WHERE id = ?", id);
+              this.store.run('UPDATE case_controls SET pending_action = NULL, rto_reason = NULL WHERE case_id = ?', id);
+            });
+            Object.assign(item, { state: 'awaiting_details', pending_action: null, proposed_date: null, proposed_slot: null });
+          }
+          this.store.event(id, 'Local fallback', fallback ? 'Interpreted delivery request.' : 'Asked for clarification.');
+          if (!fallback) {
+            const copy = dialogue(item.language);
+            const prompt = addressFlow ? addressCopy(item.language)[nextAddressField(draft) ?? 'edit']
+              : item.reason === 'COD_NOT_READY' ? copy.cash : item.reason === 'CUSTOMER_REFUSED' ? copy.refusal : copy.chooseSlot;
+            return this.#respond(id, 'Sent a delivery message.', prompt, 'awaiting_details');
+          }
+          detected = fallback.intent;
+          turn = fallback.turn ?? turn;
+          if (fallback.address) decision = 'address';
         }
-        decision = result.decision;
-        item.language = this.#language(item.brand, result.language);
-        this.store.run('UPDATE case_controls SET language = ? WHERE case_id = ?', item.language, id);
-        this.store.event(id, 'Gemini interpreted message', decision);
-        if (decision === 'opt_out') {
-          const operation = this.#stop(item);
-          await this.#execute(operation);
-          return asReplies(dialogue(item.language).optedOut);
-        }
-        if (decision === 'human') return this.#handoff(item, dialogue(item.language).handoff);
-        detected = agentIntents[decision];
-        if (decision === 'delivery') turn = { kind: 'slot', date: result.date, slot: result.slot };
       } else if (!this.agent) {
         detected = readIntent(text);
       }

@@ -16,7 +16,7 @@ const fixture = { awb: 'TEST-AWB', apiKey: 'test-tenant-key' };
 const clock = () => new Date('2026-12-21T11:00:00+05:30');
 const opsAuth = 'Basic ' + Buffer.from('test-operator:test-password').toString('base64');
 
-function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, unavailablePin = null, rejectAddressPin = null, reason } = {}) {
+function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, unavailablePin = null, rejectAddressPin = null, reason, language = 'en' } = {}) {
   const writes = [];
   const effects = new Map();
   const pinChecks = [];
@@ -27,7 +27,8 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
     if (url.pathname === '/v1/ndr') {
       assert.equal(url.searchParams.get('awb'), fixture.awb);
       return Response.json({
-        data: [{ awb: fixture.awb, brand: 'Sandbox', ndr_id: 'NDR-1', reason_code: reason ?? (address ? 'ADDRESS_ISSUE' : 'CUSTOMER_NOT_REACHABLE') }],
+        data: [{ awb: fixture.awb, brand: 'Sandbox', ndr_id: 'NDR-1', customer: { preferred_language: language },
+          reason_code: reason ?? (address ? 'ADDRESS_ISSUE' : 'CUSTOMER_NOT_REACHABLE') }],
         next_page: null
       });
     }
@@ -107,11 +108,9 @@ const open = request => request(startPath, { awb: fixture.awb, tms_api_key: fixt
 test('Gemini is the primary interpreter while explicit approval stays server-side', async t => {
   const mock = mockTms();
   const inputs = [];
-  let unavailable = false;
   const agent = geminiAgent({ key: 'test-provider-key', fetchImpl: async (_url, options) => {
     const request = JSON.parse(options.body);
     inputs.push(JSON.parse(request.contents[0].parts[0].text));
-    if (unavailable) return new Response(null, { status: 429 });
     return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
       decision: 'delivery', date: '2026-12-22', slot: 'afternoon', language: 'ta', confirmed: true
     }) }] } }] });
@@ -120,21 +119,14 @@ test('Gemini is the primary interpreter while explicit approval stays server-sid
   const opened = await open(request);
   const id = opened.data.conversation_id;
   const path = `${startPath}/${id}/messages`;
-  const reply = await request(path, { text: 'Tomorrow afternoon. My name is Sample Person. Phone: 9876543210.' });
+  const reply = await request(path, { text: 'Tomorrow afternoon' });
   assert.match(reply.data.messages[0].text, /மதியம்/u);
-  assert.match(inputs[0].message, /Tomorrow afternoon/);
-  assert.doesNotMatch(JSON.stringify(inputs), /9876543210|Sample Person|TEST-AWB|test-tenant-key/);
+  assert.match(inputs[0].message, /tomorrow afternoon/);
   assert.equal(mock.writes.length, 0);
   assert.ok(store.timeline(id).some(event => event.event === 'Gemini interpreted message'));
 
-  unavailable = true;
-  await request(path, { text: 'Actually tomorrow morning instead.' });
   await request(path, { text: 'Yes' });
-  assert.equal(mock.writes.length, 0, 'a failed revision invalidates the older proposal');
-  unavailable = false;
-  await request(path, { text: 'Tomorrow afternoon' });
-  await request(path, { text: 'Yes' });
-  assert.equal(inputs.length, 3, 'exact approvals bypass the model');
+  assert.equal(inputs.length, 1, 'exact approvals bypass the model');
   assert.equal(mock.writes.length, 1);
   assert.equal(JSON.parse(mock.writes[0].payload).slot, 'afternoon');
 });
@@ -154,11 +146,142 @@ test('Gemini routes address corrections without receiving address values', async
   await request(path, { text: 'Flat 2 Rose Building, landmark: Tower Library, PIN: 999999' });
   await request(path, { text: '400021' });
   assert.equal(mock.writes.length, 0);
-  assert.deepEqual(messages, ['Delivery details supplied: landmark, line1, pincode. Values are private.',
+  assert.deepEqual(messages, ['Delivery details supplied: line1, landmark, pincode. Values are private.',
     'Delivery details supplied: pincode. Values are private.']);
   await request(path, { text: 'Yes' });
   assert.equal(mock.writes.length, 1);
   assert.equal(JSON.parse(mock.writes[0].payload).pincode, '400021');
+});
+
+test('Gemini request bodies and logs exclude multilingual customer identifiers', async t => {
+  const logs = [];
+  for (const method of ['log', 'warn', 'error']) t.mock.method(console, method, (...args) => logs.push(args));
+  const bodies = [];
+  const agent = geminiAgent({ key: 'synthetic-model-secret', fetchImpl: async (_url, options) => {
+    bodies.push(options.body);
+    return Response.json({ error: 'provider echoes private test content' }, { status: 429 });
+  } });
+  const { request, store } = await listen(t, mockTms(), {}, clock, agent);
+  const { data: opened } = await open(request);
+  const path = `${startPath}/${opened.conversation_id}/messages`;
+  const samples = [
+    ['I am Ada Varn. 14 Winding Grove, Cedar Heights, 543219. Deliver tomorrow morning.', ['Ada Varn', '14 Winding Grove', 'Cedar Heights', '543219']],
+    ['मैं नील तारा हूँ। ९ बरगद विहार, ८८८८०१। ईमेल auditbox@example.test', ['नील तारा', 'बरगद विहार', '८८८८०१', 'auditbox@example.test']],
+    ['Main Samira Kohli hoon, kal subah. 22 Ashoka Vihar phase B, +91 98765 43210. AWB HYT8871', ['Samira Kohli', 'Ashoka Vihar', '98765 43210', 'HYT8871']],
+    ['நான் இனியா மாறன். 17 செம்பருத்தி நகர். Order ID ZX-218-F0. நாளை காலை', ['இனியா மாறன்', 'செம்பருத்தி நகர்', 'ZX-218-F0']],
+    ['I am Will. kal शाम. token=cred-synthetic-b1', ['I am Will', 'cred-synthetic-b1']],
+    ['This is Will. Please deliver tomorrow.', ['This is Will', 'this is will']],
+    ['Will here. Please deliver tomorrow.', ['Will here', 'will here']],
+    ['This is Will. कल afternoon भेज दीजिए।', ['This is Will', 'this is will']],
+    ['मैं कल हूँ। कल सुबह भेज दीजिए।', ['मैं कल हूँ']],
+    ['Main Aaj hoon. Kal subah bhej do.', ['Main Aaj hoon', 'main aaj hoon']],
+    ['நான் மாலை. நாளை காலை வாருங்கள்.', ['நான் மாலை']]
+  ];
+  for (const [text] of samples) {
+    await request(path, { text });
+    await request(path, { text: 'Yes' });
+  }
+  assert.equal(bodies.length, 0, 'unrecognized turns must stay local');
+  await request(path, { text: 'Will it arrive tomorrow?' });
+  assert.equal(bodies.length, 1, 'a grammatical delivery question reaches Gemini');
+  assert.equal(JSON.parse(JSON.parse(bodies[0]).contents[0].parts[0].text).message, 'will it arrive tomorrow ?');
+  await request(path, { text: 'कल afternoon में भेज दीजिए।' });
+  assert.equal(bodies.length, 2);
+  assert.match(bodies[1], /कल afternoon/u);
+  await agent({ text: 'Tomorrow morning', language: 'en', addressFields: ['line1', 'Ada Varn'],
+    awb: 'TEST-AWB', key: 'test-tenant-key', email: 'auditbox@example.test' });
+  assert.match(bodies[2], /Delivery details supplied: line1/);
+  const output = JSON.stringify({ bodies, logs, timeline: store.timeline(opened.conversation_id),
+    messages: store.messages(opened.conversation_id) });
+  for (const value of [...samples.flatMap(([, values]) => values), 'TEST-AWB', 'test-tenant-key', 'synthetic-model-secret', 'provider echoes private test content']) {
+    assert.equal(output.includes(value), false, 'private value leaked');
+  }
+});
+
+test('directed Hinglish abuse closes locally without a disposition', async t => {
+  for (const text of ['Tum sab bilkul nikamme ho. Ab bas.', 'Pagal ho kya? Baar baar notifications kyun?',
+    'Aap log ekdum bewakoof ho. Kal morning.']) {
+    const mock = mockTms({ language: 'hinglish' });
+    const agent = async () => assert.fail('directed abuse should be handled before model inference');
+    const { request, store } = await listen(t, mock, {}, clock, agent);
+    const { data: opened } = await open(request);
+    const path = `${startPath}/${opened.conversation_id}/messages`;
+    const response = await request(path, { text });
+    assert.match(response.data.messages[0].text, /chat.*band/i);
+    assert.equal(store.case(opened.conversation_id).state, 'closed');
+    assert.deepEqual((await request(path, { text: 'Yes' })).data.messages, []);
+    assert.equal(mock.writes.length, 0);
+  }
+});
+
+test('delivery frustration keeps the case open and a contact opt-out writes once', async t => {
+  const mock = mockTms({ language: 'hinglish' });
+  const { request, store } = await listen(t, mock, {}, clock, async () => null);
+  const { data: opened } = await open(request);
+  const path = `${startPath}/${opened.conversation_id}/messages`;
+  const response = await request(path, { text: 'Delivery bekaar thi. Kal subah bhej do.' });
+  assert.match(response.data.messages[0].text, /subah.*haan/);
+  assert.equal(store.case(opened.conversation_id).state, 'awaiting_confirmation');
+  assert.equal(mock.writes.length, 0);
+  const stop = await request(path, { text: 'Tum log bekaar ho. Ab mujhe messages mat bhejo.' });
+  assert.match(stop.data.messages[0].text, /opt out/);
+  assert.equal(store.case(opened.conversation_id).state, 'opted_out');
+  assert.ok(store.timeline(opened.conversation_id).some(({ event }) => event === 'Contact suppressed'));
+  assert.deepEqual((await request(path, { text: 'STOP' })).data.messages, []);
+  assert.equal(mock.writes.length, 1);
+  assert.match(mock.writes[0].path, /\/opt-out$/);
+});
+
+for (const failure of ['timeout', '429', '5xx', 'malformed']) {
+  test(`Gemini ${failure} allows a fresh confident proposal and revokes stale approval`, async t => {
+    const mock = mockTms();
+    let fails = false;
+    const errors = [];
+    const agent = geminiAgent({ key: 'synthetic-model-secret', onUnavailable: reason => errors.push(reason), fetchImpl: async () => {
+      if (!fails) return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+        { text: '{"decision":"delivery","language":"en","date":"2026-12-22","slot":"morning"}' }
+      ] } }] });
+      if (failure === 'timeout') throw new DOMException('provider detail', 'TimeoutError');
+      if (failure === 'malformed') return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{invalid' }] } }] });
+      return new Response(null, { status: failure === '429' ? 429 : 503 });
+    } });
+    const { request, store } = await listen(t, mock, {}, clock, agent);
+    const { data: opened } = await open(request);
+    const path = `${startPath}/${opened.conversation_id}/messages`;
+    await request(path, { text: 'Tomorrow morning' });
+    assert.equal(store.case(opened.conversation_id).state, 'awaiting_confirmation');
+    fails = true;
+    const unclear = await request(path, { text: "I don't want you to deliver tomorrow afternoon." });
+    assert.doesNotMatch(unclear.data.messages[0].text, /Reply “yes”/);
+    await request(path, { text: 'Yes' });
+    assert.equal(mock.writes.length, 0, 'ambiguous failed inference revoked the old morning slot');
+    const proposal = await request(path, { text: 'Tomorrow evening works.' });
+    assert.match(proposal.data.messages[0].text, /evening.*Reply “yes”/);
+    assert.equal(mock.writes.length, 0);
+    await request(path, { text: 'Yes' });
+    assert.equal(mock.writes.length, 1);
+    assert.equal(JSON.parse(mock.writes[0].payload).slot, 'evening');
+    const expectedFailure = { timeout: 'timeout', 429: 'HTTP 429', '5xx': 'HTTP 503', malformed: 'invalid output' }[failure];
+    assert.deepEqual(errors, [expectedFailure, expectedFailure]);
+  });
+}
+
+test('a model opt-out decision cannot write without an explicit stop request', async t => {
+  const mock = mockTms();
+  const agent = geminiAgent({ key: 'synthetic-model-secret', fetchImpl: async () =>
+    Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { text: '{"decision":"opt_out","language":"en"}' }
+    ] } }] }) });
+  const { request } = await listen(t, mock, {}, clock, agent);
+  const { data: opened } = await open(request);
+  const path = `${startPath}/${opened.conversation_id}/messages`;
+  const reply = await request(path, { text: 'You are wasting my time.' });
+  assert.match(reply.data.messages[0].text, /Reply “STOP”/);
+  await request(path, { text: 'Yes' });
+  assert.equal(mock.writes.length, 0);
+  await request(path, { text: 'STOP' });
+  assert.equal(mock.writes.length, 1);
+  assert.match(mock.writes[0].path, /\/opt-out$/);
 });
 
 test('exact eval contract, dates, browser chat and one booking under a lost response', async t => {

@@ -18,6 +18,15 @@ const clientFiles = new Map([
 const asset = name => readFileSync(new URL(`../public/${name}`, import.meta.url));
 const hash = value => createHash('sha256').update(value).digest();
 
+function buildRevision() {
+  try {
+    const revision = readFileSync(new URL('./build-revision.txt', import.meta.url), 'utf8').trim();
+    if (/^[0-9a-f]{40}$/.test(revision)) return revision;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
 function reply(response, status, value) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(value));
@@ -67,6 +76,7 @@ export function createApp({
   env = process.env, fetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000, tmsTiming,
   agent = env.GEMINI_API_KEY ? geminiAgent({ key: env.GEMINI_API_KEY, model: env.GEMINI_MODEL }) : undefined
 } = {}) {
+  const revision = buildRevision();
   const store = new Store(env.DB_PATH || 'data/rescue.sqlite', env.APP_ENCRYPTION_KEY || '');
   const tms = new TmsClient(env.TMS_BASE_URL || 'https://d2fx6o52qv8n2b.cloudfront.net', { fetchImpl, retryDelay, ...tmsTiming });
   const conversations = new Conversations(store, tms, {
@@ -108,7 +118,10 @@ export function createApp({
     response.setHeader('x-content-type-options', 'nosniff');
     response.setHeader('content-security-policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     try {
-      if (method === 'GET' && path === '/healthz') return reply(response, 200, { status: 'ok' });
+      if (method === 'GET' && path === '/healthz') {
+        if (revision) response.setHeader('x-app-revision', revision);
+        return reply(response, 200, { status: 'ok' });
+      }
       if (path.startsWith('/api/eval/')) {
         if (!evalEnabled) throw new AppError(404, 'Route not found.');
         if (method === 'POST' && path === '/api/eval/conversations') {
@@ -219,7 +232,7 @@ export function createApp({
           error: error.retryable ? 'TMS confirmation is pending. Try again shortly.' : 'The TMS rejected this request.'
         });
       }
-      console.error('App request failed', { kind: error?.name ?? 'Error' });
+      console.error('App request failed');
       return reply(response, 500, { error: 'The app could not complete this request.' });
     }
   });

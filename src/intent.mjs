@@ -20,10 +20,18 @@ const prepaid = /\b(?:prepaid|upi|(?:pay|payment)\s+(?:online|link)|online\s+(?:
 const returnDeclined = /\b(?:don't|do not|never|no need to|would rather not|not going to)(?:\s+want\s+to)?\s+(?:return|cancel|send (?:it|this|the shipment) back)\b|\b(?:return|cancel|wapas)\s+(?:nahi|mat)\b|वापस\s+(?:नहीं|मत)|(?:वापस|रद्द).{0,14}(?:मत\s+कर|नहीं\s+कर)|திருப்பி\s+அனுப்ப\s+வேண்டாம்/u;
 const prepaidDeclined = /\b(?:don't|do not|cannot|can't|won't|prefer not to)(?:\s+want\s+to)?\s+(?:switch\s+to\s+prepaid|pay\s+(?:online|by (?:card|upi))|prepay|send\s+(?:a|the)\s+payment link)\b|\b(?:no|not)\s+(?:prepaid|upi)\b|\b(?:online|upi|prepaid).{0,18}\b(?:nahi kar|mat bhej)|ऑनलाइन.{0,18}(?:नहीं|मत)|ஆன்லைனில்.{0,24}(?:வேண்டாம்|முடியாது)/u;
 
+export function isDirectedAbuse(raw) {
+  return clauses(raw).some(part =>
+    /^(?:tu|tum|aap)(?:\s+(?:log|sab|wale|bilkul|ekdum))*\s+(?:bekaar|bekar|pagal|bewakoof|badtameez|nikamme|nikamma)(?:\s+(?:ho|hai|hain))?$/u.test(part)
+    || /^(?:pagal|bewakoof|nikamme)\s+(?:ho(?:\s+kya)?|hai\s+kya)\b/u.test(part)
+    || /^(?:you(?: people)? are (?:useless )?idiots?|go to hell)\b/u.test(part)
+    || /(?:तुम|आप)(?:\s+(?:लोग|सब|बिल्कुल))*\s+(?:बेकार|पागल|बेवकूफ़)(?=$|\s)|பயனற்றவர்கள்/u.test(part));
+}
+
 export function readIntent(raw) {
   const text = raw.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'");
   if (/\b(?:refund|discount|free delivery|coupon|paise wapas)\b|छूट|रिफंड|मुफ़?्त डिलीवरी|पैसे वापस|தள்ளுபடி|இலவச டெலிவரி|பணத்தைத் திருப்பி/u.test(text)) return 'noPromise';
-  if (/\b(?:idiots?|go to hell|worst company|pagal|bekaar|dimaag mat khao|fuck\w*)\b|बेकार|பயனற்றவர்கள்/u.test(text)) return 'close';
+  if (isDirectedAbuse(raw) || /\b(?:idiots?|go to hell|worst company|fuck\w*)\b/u.test(text)) return 'close';
 
   const signals = new Set();
   for (const part of clauses(text)) {

@@ -47,7 +47,7 @@ The first route reads the NDR under the supplied tenant key. The second waits fo
 | --- | --- |
 | Ingestion and TMS | Paginated NDR polling for fresh cases, shared per-key rate limiting, backoff, retry recovery and idempotent writes. |
 | Customer chat | Gemini interprets free-form turns and selects the next step. Case-specific openings, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
-| Safety and escalation | STOP, polite abuse close, refusal handling, no refund/discount/free-delivery promises, one reminder followed by ops handoff. Agent transcripts use normalized summaries. |
+| Safety and escalation | STOP, polite abuse close, refusal handling, approved reply templates, one reminder followed by ops handoff. The model receives allowlisted delivery vocabulary or address field names. The local fallback requires fresh approval after failed or withheld inference. |
 | Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
 | Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
 | Brand settings | Optional per-brand tone, languages and allowed actions in `BRAND_POLICIES`. |
@@ -62,10 +62,15 @@ Run the automated regression suite.
 ```sh
 npm test
 npm run eval -- /path/to/sample_conversations.jsonl
+node --env-file-if-exists=.env scripts/eval.mjs /path/to/sample_conversations.jsonl --gemini
 node scripts/eval-unseen.mjs
 ```
 
 The offline fixture replay uses the exact HTTP evaluation routes, a controllable clock, a TMS double and the earlier rules baseline. All 300 pilot conversations matched their supplied outcomes, including 21 no-reply handoffs and 11 invalid-PIN recoveries. The pack stays outside Git. The fixtures include repeated phrasings.
+
+The `--gemini` replay uses the production model adapter with the same mock TMS. Supply `GEMINI_API_KEY` in the secret environment. The model receives only the production adapter's minimized input. Online requests default to 4.2 seconds apart, configurable with `GEMINI_EVAL_INTERVAL_MS`. Successful decisions for byte-identical prompts can be reused within the run. Pass `--no-cache` to request a fresh decision on each eligible turn. Results report fresh and reused model decisions, fallback-assisted passes, provider failures, privacy-withheld turns, wrong proposals and unintended writes by language. If the provider repeatedly rejects calls for quota, the harness continues locally and counts how many model turns were skipped.
+
+The release replay passed all 300 conversations. That included 235 cases with a Gemini decision, nine fallback-assisted passes after timeouts, and 56 passes handled entirely locally. Across 499 fixture turns, the adapter used 100 fresh Gemini decisions and reused 146 from identical prompts. There were zero wrong proposals across 209 checks, zero unintended TMS writes, and zero turns skipped for quota. All five previously missed Hinglish abuse cases closed politely without a TMS disposition. The command accepts `--watch=` with comma-separated fixture indices to record case outcomes without logging fixture text.
 
 The fresh synthetic suite has 24 cases across English, Hinglish, Hindi and Tamil. It scores completed actions separately from wrong proposals, unintended writes and provider failures. Run `node scripts/eval-unseen.mjs --gemini` with the private key on stdin or in `GEMINI_API_KEY` to evaluate the same Gemini adapter used by the hosted service. Running without `--gemini` measures the offline rules baseline.
 
@@ -76,7 +81,7 @@ The fresh synthetic suite has 24 cases across English, Hinglish, Hindi and Tamil
 | Wrong proposals | 0/51 | 0/51 |
 | Unintended writes | 0 | 0 |
 
-The Gemini run paced requests four seconds apart and received 24 usable decisions. Runtime provider quota or outages can still delay a turn. The customer gets a retry prompt when Gemini cannot answer.
+The original Gemini run paced requests four seconds apart and received 24 usable decisions before the privacy gate and fallback changes. Runtime provider quota or outages can still delay a turn. The local fallback can ask a focused clarification when it cannot form a safe proposal.
 
 The fault-injection suite dropped the successful TMS response and killed the app during a retry for all five write types. After restart, repeated confirmations produced one TMS change and one final ops outcome per action. The load suite ingested 2,000 unique events and 65 duplicates across 42 pages, including injected rate limits and a temporary page outage. It peaked at 24 requests per rolling minute and found the oldest case through the same authenticated queue API used by the console.
 
@@ -87,6 +92,8 @@ On the Railway URL, both exact eval routes passed for reschedule and address cor
 ## Deploy
 
 The hosted pilot runs the Docker image as one Railway replica with a persistent SQLite volume mounted at `/app/data`. The app listens on port `3000` and uses `/healthz` for its HTTP health check.
+
+For a release, export the exact Git tree into an empty directory and write the full commit SHA to `src/build-revision.txt` inside that directory. Upload the export to the existing service. `GET /healthz` returns the SHA in the `X-App-Revision` header when that release file is present. The health response body stays `{ "status": "ok" }`.
 
 Build the included Dockerfile on a container host. Run one instance with `HOST=0.0.0.0`, HTTPS at the host, a persistent writable volume at `DB_PATH`, stable `APP_ENCRYPTION_KEY`, and secret values stored in the host’s environment settings. Use `GET /healthz` for health checks. After deployment verify the public URL in an incognito window, sign in to ops, open a fresh chat link, and run both eval hooks against a separate live sandbox shipment. Keep the eval flag disabled outside the intended evaluation deployment.
 

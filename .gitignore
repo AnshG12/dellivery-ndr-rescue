@@ -12,3 +12,4 @@ node_modules/
 *.zip
 *.jsonl
 .DS_Store
+src/build-revision.txt
