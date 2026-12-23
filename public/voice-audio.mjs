@@ -13,7 +13,8 @@ export function encodeVoice(source, sourceRate) {
     for (let j = Math.floor(start); j < end; j++) {
       sample += source[j] * (Math.min(end, j + 1) - Math.max(start, j));
     }
-    pcm.setInt16(i * 2, Math.max(-1, Math.min(1, sample / ratio)) * 32767, true);
+    const signed = Math.round(sample / ratio * 32768);
+    pcm.setInt16(i * 2, Math.max(-32768, Math.min(32767, signed)), true);
   }
   return pcm.buffer;
 }
