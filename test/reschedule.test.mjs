@@ -527,6 +527,35 @@ for (const failure of ['timeout', '429', '5xx', 'malformed']) {
   });
 }
 
+test('an ordinary Tamil parcel return works with provider failure and still requires consent', async t => {
+  const mock = mockTms({ reason: 'CUSTOMER_REFUSED' });
+  const utterance = 'தயவுசெய்து பார்சலை திருப்பி அனுப்புங்கள்.';
+  let reachedProvider = false;
+  const agent = geminiAgent({ key: 'synthetic-model-secret', fetchImpl: async (_url, options) => {
+    const { message } = JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+    if (message === 'தயவுசெய்து பார்சலை திருப்பி அனுப்புங்கள் .') reachedProvider = true;
+    return new Response(null, { status: 503 });
+  } });
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const { data: opened } = await open(request);
+  const path = `${startPath}/${opened.conversation_id}/messages`;
+
+  await request(path, { text: utterance });
+  assert.ok(reachedProvider);
+  assert.equal(store.case(opened.conversation_id).language, 'ta');
+  assert.equal(store.case(opened.conversation_id).pending_action, 'rto');
+  assert.equal(mock.writes.length, 0);
+
+  await request(path, { text: 'இல்லை' });
+  await request(path, { text: 'ஆம்' });
+  assert.equal(mock.writes.length, 0);
+  await request(path, { text: utterance });
+  await request(path, { text: 'ஆம்' });
+  await request(path, { text: 'ஆம்' });
+  assert.equal(mock.writes.length, 1);
+  assert.match(mock.writes[0].path, /\/rto$/);
+});
+
 test('a model opt-out decision cannot write without an explicit stop request', async t => {
   const mock = mockTms();
   const agent = geminiAgent({ key: 'synthetic-model-secret', fetchImpl: async () =>
