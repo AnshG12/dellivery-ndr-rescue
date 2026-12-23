@@ -198,10 +198,10 @@ export class Store {
       caseId, event, detail, new Date().toISOString());
   }
 
-  message(caseId, actor, text) {
+  message(caseId, actor, text, summary = text) {
     const result = this.run('INSERT INTO messages (case_id, actor, text, time) VALUES (?, ?, ?, ?)',
       caseId, actor, text, new Date().toISOString());
-    this.event(caseId, actor === 'agent' ? 'Agent message' : actor === 'operator' ? 'Operator message' : 'Customer message', text);
+    this.event(caseId, actor === 'agent' ? 'Agent message' : actor === 'operator' ? 'Operator message' : 'Customer message', summary);
     return result.lastInsertRowid;
   }
 
@@ -214,13 +214,20 @@ export class Store {
     this.run('INSERT INTO private_messages VALUES (?, ?)', seq, 'v2:' + this.#seal(raw, `turn:${id}:${seq}`));
   }
 
+  #messageText(id, seq, text, encrypted) {
+    if (encrypted?.startsWith('v2:')) return this.#unseal(encrypted.slice(3), `turn:${id}:${seq}`);
+    return encrypted ? this.#unseal(encrypted, `turn:${seq}`) : text;
+  }
+
+  recentCustomerText(id) {
+    return this.all(`SELECT seq, encrypted_text FROM messages JOIN private_messages USING(seq)
+      WHERE case_id = ? AND actor = 'customer' ORDER BY seq DESC LIMIT 3 OFFSET 1`, id)
+      .reverse().map(({ seq, encrypted_text }) => this.#messageText(id, seq, '', encrypted_text));
+  }
+
   conversationMessages(id) {
     return this.all('SELECT seq, actor, text, time, encrypted_text FROM messages LEFT JOIN private_messages USING(seq) WHERE case_id = ? ORDER BY seq', id)
-      .map(({ seq, actor, text, time, encrypted_text }) => {
-        if (encrypted_text?.startsWith('v2:')) text = this.#unseal(encrypted_text.slice(3), `turn:${id}:${seq}`);
-        else if (encrypted_text) text = this.#unseal(encrypted_text, `turn:${seq}`);
-        return { actor, text, time };
-      });
+      .map(({ seq, actor, text, time, encrypted_text }) => ({ actor, text: this.#messageText(id, seq, text, encrypted_text), time }));
   }
 
   addressDraft(id) {

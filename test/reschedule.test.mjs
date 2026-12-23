@@ -210,6 +210,87 @@ test('Gemini routes address corrections without receiving address values', async
   assert.equal(JSON.parse(mock.writes[0].payload).pincode, '400021');
 });
 
+test('Gemini replies with context, answers a timing question, and leaves approval to chat', async t => {
+  const mock = mockTms();
+  const inputs = [];
+  const planned = [
+    { decision: 'continue', reply: 'Work kept you away. Which day suits you better?' },
+    { decision: 'delivery', date: '2026-12-22', slot: 'afternoon', reply: 'Afternoon sounds easier around your work.' },
+    { decision: 'question', topic: 'delivery_time', reply: 'You want to know whether you need to wait the whole afternoon.' },
+    { decision: 'question', topic: 'delivery_time', reply: 'I promise your money back and a discount.' }
+  ];
+  const agent = geminiAgent({ key: 'test-provider-key', fetchImpl: async (_url, options) => {
+    inputs.push(JSON.parse(JSON.parse(options.body).contents[0].parts[0].text));
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { text: JSON.stringify({ ...planned.shift(), language: 'en' }) }
+    ] } }] });
+  } });
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const { data: opened } = await open(request);
+  const path = `${startPath}/${opened.conversation_id}/messages`;
+  const reply = async text => (await request(path, { text })).data.messages[0].text;
+  assert.equal(await reply('I was stuck at work this morning.'), 'Work kept you away. Which day suits you better?');
+  await reply("I'm at work but I am Will. My email is will@example.test.");
+  await reply('Office Road, Guard Building. Please deliver tomorrow.');
+  assert.match(await reply('Tomorrow afternoon suits me.'), /around your work[\s\S]*Reply “yes”/);
+  assert.deepEqual(inputs[1].recentMessages, ['i was stuck at work this morning .']);
+  assert.doesNotMatch(JSON.stringify(inputs), /example\.test|i am will|office road|guard building/i);
+  const question = await reply('Do I need to wait the whole afternoon?');
+  assert.match(question, /wait the whole afternoon[\s\S]*don’t have an exact courier arrival time[\s\S]*Reply “yes”/);
+  assert.equal(mock.writes.length, 0);
+  assert.match(await reply('Yes, please'), /is scheduled/);
+  assert.equal(mock.writes.length, 1);
+  assert.doesNotMatch(await reply('Will it arrive at an exact time?'), /promise|discount|money back/i);
+  assert.equal(mock.writes.length, 1);
+  const detail = store.timeline(opened.conversation_id);
+  assert.equal(detail.filter(event => event.event === 'Gemini drafted reply').length, 3);
+  assert.doesNotMatch(JSON.stringify(detail), /Work kept you away|wait the whole afternoon|example\.test/);
+});
+
+test('Gemini switches an unreachable shipment into address repair with local PIN validation', async t => {
+  const mock = mockTms();
+  const outgoing = [];
+  const agent = geminiAgent({ key: 'test-provider-key', fetchImpl: async (_url, options) => {
+    outgoing.push(options.body);
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { text: '{"decision":"address","language":"en","reply":"The address is the issue here."}' }
+    ] } }] });
+  } });
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const { data: opened } = await open(request);
+  const id = opened.conversation_id;
+  const path = `/api/chat/${store.case(id).chat_token}`;
+  const chat = async text => (await request(path + '/messages', { text })).data;
+  assert.match((await chat('The address is wrong. Can I send a corrected address?')).messages.at(-1).text,
+    /address is the issue[\s\S]*house or flat number/);
+  assert.match((await chat('House 42 Sample Lane, near Test Library, city Mumbai, PIN 999999')).messages.at(-1).text, /unserviceable/);
+  const review = await chat('400021');
+  assert.equal(review.pending_action, 'address');
+  assert.match(review.messages.at(-1).text, /check the corrected address.*House 42 Sample Lane/s);
+  assert.doesNotMatch(outgoing.join('\n'), /Sample Lane|Test Library|999999|400021/);
+  assert.deepEqual(mock.pinChecks, ['999999', '400021']);
+  assert.equal(mock.writes.length, 0);
+  assert.equal((await chat('Yes')).state, 'address_updated');
+  assert.equal(mock.writes.length, 1);
+});
+
+test('a model-selected slot cannot turn an unresolved Tamil choice into approval', async t => {
+  const mock = mockTms({ language: 'ta' });
+  const agent = async () => ({ decision: 'delivery', date: '2026-12-22', slot: 'morning', language: 'ta',
+    reply: 'நாளை காலை நேரம் சரியாக இருக்கும்.' });
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const { data: opened } = await open(request);
+  const id = opened.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  await request(path, { text: 'நாளை காலை வாருங்கள்.' });
+  assert.equal(store.case(id).state, 'awaiting_confirmation');
+  const choice = await request(path, { text: 'இன்று மாலை அல்லது நாளை காலை?' });
+  assert.match(choice.data.messages[0].text, /நாள் மற்றும் நேரம்/);
+  assert.equal(store.case(id).state, 'awaiting_details');
+  await request(path, { text: 'சரி' });
+  assert.equal(mock.writes.length, 0);
+});
+
 test('Gemini request bodies and logs exclude multilingual customer identifiers', async t => {
   const logs = [];
   for (const method of ['log', 'warn', 'error']) t.mock.method(console, method, (...args) => logs.push(args));

@@ -9,7 +9,7 @@ flowchart LR
     P --> S[Conversation service]
     A --> S
     S --> D[(SQLite)]
-    S <-->|Masked turn and structured decision| G[Gemini]
+    S <-->|Privacy-filtered context, decision and drafted reply| G[Gemini]
     D --> W[Reminder and write recovery]
     W --> S
     S -->|Check PIN, apply confirmed operation| T
@@ -32,9 +32,9 @@ The customer link uses a capability token distinct from the eval conversation ID
 
 ## Conversation and writes
 
-NDR reason sets the opening. Gemini returns a structured decision, language and delivery timing for eligible customer turns. The adapter checks for introductions, applies the delivery vocabulary allowlist, then checks whether a clause could identify a contact or alternate recipient. A potentially identifying turn stays local even if its words are on the allowlist. The recipient check applies only to provider input. Address corrections send only the names of locally recognized fields. Tenant credentials, shipment identifiers and actual address values stay within the application and TMS. The Gemini API credential goes in the authentication header. Runtime logs and timeline events use fixed messages and decision categories.
+NDR reason sets the opening. Gemini reads the current turn, pending proposal and up to three eligible recent customer messages. It returns a decision, language, delivery timing, support topic and a drafted reply. The adapter filters each turn for identifiers, including introductions, addresses and names used in contact or recipient instructions. Address correction sends only locally recognized field names and omits customer history in that flow. Tenant credentials, shipment identifiers and address values stay within the application and TMS. The Gemini API credential goes in the authentication header. Runtime logs and timeline summaries omit the customer’s raw text and the model’s drafted reply.
 
-Locale-specific templates present the approved proposal. Explicit confirmation commands authorize a previously reviewed delivery mutation. Clear STOP requests suppress contact first. A direct insult can close locally without a shipment disposition. Other customer wording proceeds through normal interpretation. If only the model identifies a possible opt-out, the app asks for STOP before suppressing contact. Refund, discount, free delivery, abuse and unrelated turns use reviewed copy. Brand policy constrains actions and languages and can hand restricted requests to ops. If inference is withheld or fails, the app revokes the pending approval target before trying local rules. A confident fallback request goes through validation and a new confirmation. Other turns get a clarification for the current flow.
+The app checks the draft for unsupported commitments, then uses it as an acknowledgement or focused question. The selected support topic determines which verified explanation to provide. The app supplies precise offers, address review, and final TMS acknowledgements. A case can switch to a different supported action as the customer explains the problem. An explicit confirmation authorizes the current proposal. Clear STOP requests suppress contact first. Refund, discount, free-delivery, abuse and off-topic turns use reviewed copy. Brand policy constrains actions and languages. If inference is withheld or fails, the app revokes the pending approval target before trying local rules. A confident fallback request goes through validation and a fresh confirmation.
 
 The slot flow validates the date in IST and rejects Sundays. The address flow retains valid details when the PIN changes, checks syntax and TMS serviceability, and shows the exact draft only in the capability-scoped customer review. In the TMS, an address correction leaves the shipment in NDR. A prepaid switch initiates the official payment link and remains pending.
 

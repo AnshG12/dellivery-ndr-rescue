@@ -24,7 +24,6 @@ const istTime = new Intl.DateTimeFormat('en-IN', {
 const istFull = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'
 });
-const slotDay = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -85,7 +84,7 @@ async function chat(token) {
         <section class="compose" aria-label="Send a message">
           <div id="shortcuts" class="chips"></div>
           <form id="composer">
-            <input id="message" aria-label="Message" maxlength="1200" autocomplete="off" placeholder="Type a message…" required>
+            <input id="message" aria-label="Message" maxlength="1200" autocomplete="off" placeholder="Tell us what happened or ask a question…" required>
             <button id="send" type="submit">Send</button>
           </form>
           <p id="chat-status" class="status-message" role="status"></p>
@@ -114,8 +113,7 @@ async function chat(token) {
 
   function render(data) {
     const sameMessages = JSON.stringify(data.messages) === JSON.stringify(snapshot?.messages);
-    const sameState = data.state === snapshot?.state && data.owner === snapshot?.owner && data.pending_action === snapshot?.pending_action
-      && JSON.stringify(data.dates) === JSON.stringify(snapshot?.dates);
+    const sameState = data.state === snapshot?.state && data.owner === snapshot?.owner && data.pending_action === snapshot?.pending_action;
     snapshot = data;
     brand.textContent = data.brand + ' shipment';
     if (!sameMessages) {
@@ -136,12 +134,6 @@ async function chat(token) {
     form.hidden = data.state === 'opted_out';
     status.textContent = chatStatus(data);
     if (data.owner === 'ops') return;
-    if (data.state === 'awaiting_details' && data.reason === 'COD_NOT_READY') shortcut('Pay online', 'I want to pay online');
-    if (data.state === 'awaiting_details' && data.reason === 'CUSTOMER_REFUSED') shortcut('Return shipment', 'Return it');
-    if (data.state === 'awaiting_details' && !address) {
-      const date = data.dates[1] ?? data.dates[0];
-      if (date) shortcut(`${slotDay.format(new Date(`${date}T00:00:00Z`))} afternoon`, `${date} afternoon`);
-    }
     if (data.state === 'awaiting_confirmation') {
       const action = data.pending_action ?? (address ? 'address' : 'reattempt');
       shortcut(confirmations[action], 'Yes');

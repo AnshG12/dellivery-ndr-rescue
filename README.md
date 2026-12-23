@@ -1,6 +1,6 @@
 # Dellivery NDR Rescue
 
-Gemini-powered pilot agent for failed cash-on-delivery shipments. Dellivery’s TMS reports an NDR, the customer responds in a WhatsApp-style web chat, and Gemini chooses the next step. The app validates and writes the confirmed outcome back to the TMS. The ops desk can follow the timeline and take over.
+Gemini-powered pilot agent for failed cash-on-delivery shipments. Dellivery’s TMS reports an NDR, the customer responds in a WhatsApp-style web chat, and Gemini interprets the problem and drafts a contextual reply. The app validates and writes the confirmed outcome back to the TMS. The ops desk can follow the timeline and take over.
 
 [Hosted pilot](https://dellivery-app-production.up.railway.app/) · [Ops console](https://dellivery-app-production.up.railway.app/ops)
 
@@ -16,7 +16,8 @@ Requires Node.js 22.16 or newer. The app has no npm dependencies.
 3. Set `GEMINI_API_KEY` privately. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Use a restricted key and synthetic sandbox data with unpaid quota. [Gemini keys](https://ai.google.dev/gemini-api/docs/api-key) · [Unpaid service terms](https://aistudio.google.com/docs/terms#unpaid-services)
 4. Set an operator username and password. Create a private tenant with `POST /v1/sandbox/tenants` and place the returned key in `TMS_API_KEY` for ops imports, demo creation and polling. Enable `ENABLE_SANDBOX_SEED=1` for the ops demo buttons and `ENABLE_NDR_POLL=1` for background ingestion and delivery checks. The eval hooks accept their own tenant key with `ENABLE_EVAL_API=1`.
 5. Run `npm start` and open the [local ops console](http://127.0.0.1:3000/ops).
-6. Create a fresh sandbox demo or open an eligible AWB. Open the customer chat from the timeline, give the requested details and confirm. The timeline shows Gemini's decision, customer approval, write attempts and TMS result. For the PIN exercise, send an example address with `999999` and then correct it to `400021` with city Mumbai.
+6. Create a fresh sandbox demo or open an eligible AWB. Open the customer chat from the timeline and describe what happened or ask a question. Try “I was stuck at work this morning. Could you try again tomorrow evening?” Follow up with “Do I need to wait the whole evening?” The timeline records Gemini’s decision and whether it drafted a reply, plus customer approval, write attempts and the TMS result.
+7. For an address exercise, report a wrong address in any chat demo. Use a synthetic address with `999999`, then correct the PIN to `400021` with city Mumbai. The app checks serviceability and asks for a separate confirmation.
 
 [Sandbox contract and tenant creation](https://d2fx6o52qv8n2b.cloudfront.net/)
 
@@ -46,7 +47,7 @@ The first route reads the NDR under the supplied tenant key. The second waits fo
 | Area | What works |
 | --- | --- |
 | Ingestion and TMS | Paginated NDR polling for fresh cases, shared per-key rate limiting, backoff, retry recovery and idempotent writes. |
-| Customer chat | Gemini interprets free-form turns and selects the next step. Case-specific openings, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
+| Customer chat | Gemini interprets eligible free-form turns, uses recent privacy-filtered context, and drafts acknowledgements or focused questions. Customers can change the issue during chat. Case-specific openings, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
 | Safety and escalation | STOP, polite abuse close, refusal handling, approved replies, one reminder for unanswered cases, followed by an ops handoff. The local fallback requires fresh approval after failed or withheld inference. |
 | Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
 | Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
@@ -70,7 +71,7 @@ The offline fixture replay uses the exact HTTP evaluation routes, a controllable
 
 The `--gemini` replay uses the production model adapter with the same mock TMS. Supply `GEMINI_API_KEY` in the secret environment. The model receives only the production adapter's minimized input. Online requests default to 4.2 seconds apart, configurable with `GEMINI_EVAL_INTERVAL_MS`. Successful decisions for byte-identical prompts can be reused within the run. Pass `--no-cache` to request a fresh decision on each eligible turn. Results report fresh and reused model decisions, fallback-assisted passes, provider failures, privacy-withheld turns, wrong proposals and unintended writes by language. If the provider repeatedly rejects calls for quota, the harness continues locally and counts how many model turns were skipped.
 
-The release replay passed all 300 conversations. That included 242 cases with a Gemini decision, two fallback-assisted passes, and 56 passes handled entirely locally. Across 499 turns, the adapter used 101 fresh Gemini decisions and reused 152 from identical prompts. The 246 local turns included one provider rate-limit response and one turn withheld by the privacy filter. There were zero wrong proposals across 209 checks, zero unintended TMS writes, and zero turns skipped for quota. The command accepts `--watch=` with comma-separated fixture indices to record case outcomes without logging fixture text.
+Before contextual replies were introduced, the Gemini replay passed all 300 conversations. That included 242 cases with a Gemini decision, two fallback-assisted passes, and 56 passes handled entirely locally. Across 499 turns, the adapter used 101 fresh Gemini decisions and reused 152 from identical prompts. The 246 local turns included one provider rate-limit response and one turn withheld by the privacy filter. There were zero wrong proposals across 209 checks, zero unintended TMS writes, and zero turns skipped for quota. The command accepts `--watch=` with comma-separated fixture indices to record case outcomes without logging fixture text.
 
 The fresh synthetic suite has 24 cases across English, Hinglish, Hindi and Tamil. It scores completed actions separately from wrong proposals, unintended writes and provider failures. Run `node scripts/eval-unseen.mjs --gemini` with the private key on stdin or in `GEMINI_API_KEY` to evaluate the same Gemini adapter used by the hosted service. Running without `--gemini` measures the offline rules baseline.
 
@@ -100,7 +101,7 @@ Build the included Dockerfile on a container host. Run one instance with `HOST=0
 ## AI usage log
 
 - **Discovery.** Codex summarized the client materials, profiled 2,000 events and 300 conversations, and probed sandbox responses on synthetic shipments.
-- **Implementation.** Codex implemented the TMS integration, conversation agent, browser interfaces, tests and docs. Gemini selects the action and language from a minimized turn. Application code owns the approved replies, exact confirmation commands, PIN validation and TMS writes.
+- **Implementation.** Codex implemented the TMS integration, conversation agent, browser interfaces, tests and docs. Gemini selects the action and language and drafts a customer-facing reply from minimized context. Application code supplies verified delivery facts, exact confirmation requests, PIN validation and TMS writes.
 - **Verification.** Codex ran automated regressions, the full offline fixture replay, synthetic Gemini evaluations and live sandbox checks. The live checks used synthetic shipments.
 
 [Architecture](ARCHITECTURE.md) · [Discovery](docs/discovery.md) · [Research](docs/research.md)
