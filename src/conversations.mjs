@@ -490,13 +490,15 @@ export class Conversations {
         today: todayInIndia(now) });
       if (this.store.suppressed(item.contact_key)) return [];
       if (result) {
-        decision = result.decision;
+        // A labeled or standalone PIN was already extracted locally. The provider
+        // sees its field name only, so it cannot decide whether the value was supplied.
+        decision = parsed?.pinProvided ? 'address' : result.decision;
         item.language = this.#language(item.brand, result.language);
         if (result.language === item.language) drafted = safeAgentReply(result.reply);
         const copy = dialogue(item.language);
         explanation = Object.hasOwn(questionTopics, result.topic) ? copy[questionTopics[result.topic]] : '';
         this.store.run('UPDATE case_controls SET language = ? WHERE case_id = ?', item.language, id);
-        this.store.event(id, 'Gemini interpreted message', decision);
+        this.store.event(id, 'Gemini interpreted message', result.decision);
         if (resolved) {
           if (['human', 'delivery', 'address', 'prepaid', 'rto', 'disputed'].includes(decision)) {
             return this.#handoff(item, copy.handoff, drafted.includes('?') ? '' : drafted);

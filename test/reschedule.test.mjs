@@ -194,7 +194,7 @@ test('Gemini routes address corrections without receiving address values', async
   const agent = geminiAgent({ key: 'test-provider-key', fetchImpl: async (_url, options) => {
     messages.push(JSON.parse(JSON.parse(options.body).contents[0].parts[0].text).message);
     return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
-      { text: '{"decision":"address","language":"en"}' }
+      { text: JSON.stringify({ decision: messages.length === 2 ? 'continue' : 'address', language: 'en' }) }
     ] } }] });
   } });
   const { request } = await listen(t, mock, {}, clock, agent);
