@@ -4,7 +4,6 @@ import { readFallback } from './fallback.mjs';
 import { isDirectedAbuse, readIntent } from './intent.mjs';
 import { availableDates, readControl, readTurn, slotLabel, todayInIndia, validDate } from './schedule.mjs';
 import { TmsError } from './tms.mjs';
-import { saySlot } from './voice.mjs';
 
 export class AppError extends Error {
   constructor(status, message) {
@@ -53,7 +52,7 @@ export function brandPolicies(raw) {
 export class Conversations {
   #active = new Map();
 
-  constructor(store, tms, { clock = () => new Date(), policies = new Map(), reminderMinutes = 60, handoffMinutes = 30, agent, voice } = {}) {
+  constructor(store, tms, { clock = () => new Date(), policies = new Map(), reminderMinutes = 60, handoffMinutes = 30, agent } = {}) {
     this.store = store;
     this.tms = tms;
     this.clock = clock;
@@ -61,7 +60,6 @@ export class Conversations {
     this.reminderMinutes = reminderMinutes;
     this.handoffMinutes = handoffMinutes;
     this.agent = agent;
-    this.voice = voice;
   }
 
   #serial(id, work) {
@@ -94,15 +92,15 @@ export class Conversations {
     return `${item.reason === 'FUTURE_DELIVERY_REQUESTED' ? copy.future : copy.unreachable} ${copy.chooseSlot}`;
   }
 
-  async start(awb, apiKey, voiceDemo) {
+  async start(awb, apiKey) {
     const scope = this.store.scopeFor(apiKey);
     const credentials = { key: apiKey, scope };
     const event = await this.tms.ndr(awb, credentials);
     if (!event) throw new AppError(404, 'No NDR was found for this AWB.');
-    return this.ingest(event, credentials, voiceDemo);
+    return this.ingest(event, credentials);
   }
 
-  async ingest(event, credentials, voiceDemo) {
+  async ingest(event, credentials) {
     if (typeof event.ndr_id !== 'string' || !event.ndr_id || typeof event.awb !== 'string') throw new TmsError(502, true);
     const { scope, key } = credentials;
 
@@ -120,12 +118,12 @@ export class Conversations {
         throw new AppError(409, 'This shipment has opted out.');
       }
       if (shipment.status !== 'NDR') throw new AppError(409, 'This shipment has no open delivery issue.');
-      const created = this.store.transaction(() => {
+      return this.store.transaction(() => {
         this.store.putCredential(key);
         const brand = typeof event.brand === 'string' ? event.brand.slice(0, 80) : 'Dellivery';
         const language = this.#language(brand, event.customer?.preferred_language ?? 'en');
         const now = this.clock().getTime();
-        const reminder = now + (voiceDemo ? 10_000 : this.reminderMinutes * minute);
+        const reminder = now + this.reminderMinutes * minute;
         for (const previous of earlier) {
           this.store.run("UPDATE cases SET state = 'closed' WHERE id = ?", previous.id);
           this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', previous.id);
@@ -139,7 +137,6 @@ export class Conversations {
           reminder, handoff: reminder + this.handoffMinutes * minute,
           paymentMode: shipment.payment_mode ?? event.payment_mode ?? 'COD'
         });
-        this.voice?.plan(item.id, voiceDemo);
         this.store.event(item.id, 'NDR received', reasons[item.reason]);
         if (item.reason === addressReason) {
           const city = shipment.address?.city || event.address?.city;
@@ -151,8 +148,6 @@ export class Conversations {
         }
         return item;
       });
-      for (const previous of earlier) await this.voice?.cancel(previous.id);
-      return created;
     });
   }
 
@@ -397,33 +392,26 @@ export class Conversations {
     return this.#caseSerial(id, () => this.#receiveTurn(id, text));
   }
 
-  async #receiveTurn(id, text, { byVoice = false } = {}) {
-    let item = this.store.case(id);
+  async #receiveTurn(id, text) {
+    const item = this.store.case(id);
     if (!item) throw new AppError(404, 'Conversation not found.');
     const now = this.clock();
-    let turn = this.agent && !byVoice ? readControl(text) : readTurn(text, now);
+    let turn = this.agent ? readControl(text) : readTurn(text, now);
     if (item.state === 'opted_out' || this.store.suppressed(item.contact_key)) {
       const pending = this.store.pending(id, 'opt-out');
       if (pending && turn.kind === 'stop') await this.#execute(pending);
       return [];
     }
-    if (!byVoice && this.store.voiceCall(id)?.state === 'answered' && this.store.voiceSession(id)) {
-      this.#revokeVoiceProposal(id);
-      item = this.store.case(id);
-    }
     item.language = this.#language(item.brand, addressLanguage(text, item.language));
     this.store.transaction(() => {
       this.store.customerTurn(id, text);
-      this.store.run('UPDATE case_controls SET language = ?, reminder_at = NULL, handoff_at = ? WHERE case_id = ?',
-        item.language, byVoice ? item.handoff_at : null, id);
+      this.store.run('UPDATE case_controls SET language = ?, reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', item.language, id);
     });
     if (turn.kind === 'stop') {
       const operation = this.#stop(item);
-      await this.voice?.cancel(id);
       await this.#execute(operation);
       return asReplies(dialogue(item.language).optedOut);
     }
-    if (!byVoice) await this.voice?.cancel(id);
     if (item.owner === 'ops') return [];
     if (closed.has(item.state)) {
       const last = this.store.messages(id).findLast(entry => entry.actor === 'agent');
@@ -458,7 +446,7 @@ export class Conversations {
     let detected;
     let decision;
     const addressFlow = item.reason === addressReason && (!item.pending_action || item.pending_action === 'address');
-    if (this.agent && !byVoice && turn.kind === 'unclear') {
+    if (this.agent && turn.kind === 'unclear') {
       const draft = addressFlow ? this.store.addressDraft(id) : null;
       const parsed = draft ? readAddress(text, draft) : null;
       const addressFields = parsed ? Object.keys(parsed.fields) : [];
@@ -504,7 +492,7 @@ export class Conversations {
         turn = fallback.turn ?? turn;
         if (fallback.address) decision = 'address';
       }
-    } else if (!this.agent && !byVoice) {
+    } else if (!this.agent) {
       detected = readIntent(text);
     }
 
@@ -542,12 +530,12 @@ export class Conversations {
           `${copy.expiredDay} ${copy.chooseSlot}`, 'awaiting_details');
       }
       const operation = this.store.transaction(() => {
-        this.store.event(id, 'Slot confirmed', slotLabel(item.proposed_date, item.proposed_slot) + (byVoice ? ' · voice' : ''));
+        this.store.event(id, 'Slot confirmed', slotLabel(item.proposed_date, item.proposed_slot));
         this.store.run("UPDATE cases SET state = 'write_pending' WHERE id = ?", id);
         this.store.run("UPDATE case_controls SET pending_action = 'reattempt' WHERE case_id = ?", id);
         return this.store.newOperation(id, 'reattempt', {
           date: item.proposed_date, slot: item.proposed_slot,
-          note: byVoice ? 'Confirmed by customer on Dellivery voice call' : 'Confirmed by customer in Dellivery chat'
+          note: 'Confirmed by customer in Dellivery chat'
         });
       });
       return this.#execute(operation);
@@ -581,60 +569,6 @@ export class Conversations {
       'awaiting_details', item.state === 'awaiting_details' ? item.proposed_date : null, item.state === 'awaiting_details' ? item.proposed_slot : null);
   }
 
-  #revokeVoiceProposal(id) {
-    this.store.transaction(() => {
-      this.store.run("UPDATE cases SET state = 'awaiting_details', proposed_date = NULL, proposed_slot = NULL WHERE id = ? AND state IN ('awaiting_details', 'awaiting_confirmation')", id);
-      this.store.run("UPDATE case_controls SET pending_action = NULL WHERE case_id = ? AND pending_action = 'reattempt' AND EXISTS (SELECT 1 FROM cases WHERE id = ? AND state = 'awaiting_details')", id, id);
-    });
-  }
-
-  voiceTurn(id, turn, audio, connected = () => true) {
-    return this.#caseSerial(id, async () => {
-      const item = this.store.case(id);
-      const call = this.voice?.view(item, this.clock().getTime());
-      if (!call?.two_way || !call.heard || call.turn !== turn || turn >= 12 || !this.voice.recognize) {
-        throw new AppError(409, 'This voice turn is no longer available.');
-      }
-      const reviewed = this.store.voiceSession(id);
-      this.store.run('UPDATE voice_sessions SET heard = 0 WHERE case_id = ?', id);
-      const text = await this.voice.recognize(audio).catch(() => '');
-      if (!connected() || !this.voice.view(item, this.clock().getTime())?.two_way) {
-        this.#revokeVoiceProposal(id);
-        this.voice.finish(id, 'The browser call ended before approval.');
-        return this.chat(this.store.case(id));
-      }
-      const choice = readTurn(text, this.clock());
-      const matchesReadback = item.pending_action === 'reattempt' && item.state === 'awaiting_confirmation'
-        && reviewed.proposed_date === item.proposed_date && reviewed.proposed_slot === item.proposed_slot;
-      let replies;
-      if (['slot', 'stop', 'decline', 'change'].includes(choice.kind) || (choice.kind === 'confirm' && matchesReadback)) {
-        try {
-          replies = await this.#receiveTurn(id, text, { byVoice: true });
-        } catch (error) {
-          if (!(error instanceof TmsError && error.retryable)) throw error;
-          this.voice.finish(id, 'The confirmed action is awaiting the transport system result.');
-          return { ...this.chat(this.store.case(id)), spoken: 'Your confirmation is saved. The transport system is still being updated.' };
-        }
-      } else {
-        this.#revokeVoiceProposal(id);
-        this.store.event(id, 'Voice clarification', 'Speech was unclear or silent. Any prior slot proposal was withdrawn.');
-      }
-      const updated = this.store.case(id);
-      if (updated.state === 'scheduled') {
-        this.voice.finish(id, 'Customer confirmed the delivery slot on the browser call.');
-        return { ...this.chat(updated), spoken: replies[0]?.text.replace('(IST)', 'India Standard Time') };
-      }
-      if (updated.state === 'opted_out' || updated.owner === 'ops') return { ...this.chat(updated), spoken: replies?.[0]?.text };
-      const prompt = updated.state === 'awaiting_confirmation'
-        ? `I can book ${slotLabel(updated.proposed_date, updated.proposed_slot).replace('(IST)', 'India Standard Time')}. Say yes to confirm, or tell me a different day or time.`
-        : updated.proposed_date ? 'Which time should I use, morning, afternoon, or evening?'
-          : updated.proposed_slot ? 'Which day should I use for that time?'
-            : `${choice.kind === 'unclear' || choice.kind === 'clarify_slot' ? 'I did not catch a clear request. ' : ''}${saySlot}`;
-      this.voice.advance(updated, prompt);
-      return this.chat(updated);
-    });
-  }
-
   async processReminders() {
     const now = this.clock().getTime();
     for (const { id } of this.store.dueContacts(now)) {
@@ -643,19 +577,15 @@ export class Conversations {
         if (item.owner === 'ops' || !['awaiting_details', 'awaiting_confirmation'].includes(item.state)) return;
         if (this.store.suppressed(item.contact_key)) {
           this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', id);
-          await this.voice?.cancel(id);
           return;
         }
         if (item.reminder_at !== null && item.reminder_at <= now) {
-          const wait = this.store.voiceCall(id)?.demo ? 10_000 : this.handoffMinutes * minute;
           this.store.transaction(() => {
-            this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = ? WHERE case_id = ?', now + wait, id);
+            this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = ? WHERE case_id = ?', now + this.handoffMinutes * minute, id);
             this.store.message(id, 'agent', dialogue(item.language).reminder);
             this.store.event(id, 'Reminder sent', 'One reminder after no customer response.');
           });
         } else if (item.reminder_at === null && item.handoff_at !== null && item.handoff_at <= now) {
-          if (await this.voice?.due(item, now)) return;
-          if (this.store.voiceSession(id)) this.#revokeVoiceProposal(id);
           this.store.transaction(() => {
             this.store.run("UPDATE case_controls SET owner = 'ops', handoff_at = NULL WHERE case_id = ?", id);
             this.store.event(id, 'Ops handoff', 'No customer chat reply after automated follow-up.');
@@ -679,21 +609,8 @@ export class Conversations {
           }
           this.store.event(id, owner === 'ops' ? 'Operator took over' : 'Agent resumed', 'Ownership changed in the ops console.');
         });
-        if (owner === 'ops') await this.voice?.cancel(id);
       }
       return this.store.case(id);
-    });
-  }
-
-  voiceReply(id, action, turn) {
-    return this.#caseSerial(id, () => {
-      const item = this.store.case(id);
-      const now = this.clock().getTime();
-      if (action === 'hangup' && this.voice?.view(item, now)?.two_way) {
-        this.#revokeVoiceProposal(id);
-        this.voice.finish(id, 'The customer ended the browser call.');
-      } else if (!this.voice?.respond(item, action, now, turn)) throw new AppError(409, 'This call is no longer available.');
-      return this.chat(this.store.case(id));
     });
   }
 
@@ -739,7 +656,6 @@ export class Conversations {
       reason: item.reason,
       pending_action: item.pending_action,
       owner: item.owner,
-      voice_call: this.voice?.view(item, this.clock().getTime()) ?? null,
       messages: this.#customerMessages(item),
       dates: availableDates(this.clock())
     };

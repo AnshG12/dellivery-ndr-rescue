@@ -58,22 +58,6 @@ export class Store {
         checked_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS suppressions (contact_key TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS voice_calls (
-        case_id TEXT PRIMARY KEY REFERENCES cases(id),
-        mode TEXT NOT NULL,
-        demo INTEGER NOT NULL,
-        state TEXT NOT NULL DEFAULT 'waiting',
-        expires_at INTEGER,
-        provider_sid TEXT
-      );
-      CREATE TABLE IF NOT EXISTS voice_sessions (
-        case_id TEXT PRIMARY KEY REFERENCES voice_calls(case_id),
-        turn INTEGER NOT NULL DEFAULT 0,
-        heard INTEGER NOT NULL DEFAULT 0,
-        prompt TEXT NOT NULL,
-        proposed_date TEXT,
-        proposed_slot TEXT
-      );
       CREATE TABLE IF NOT EXISTS ndr_scans (
         scope TEXT PRIMARY KEY,
         page INTEGER NOT NULL,
@@ -106,6 +90,29 @@ export class Store {
       CREATE INDEX IF NOT EXISTS controls_reminders ON case_controls(reminder_at, handoff_at);
       INSERT OR IGNORE INTO case_controls(case_id) SELECT id FROM cases;
     `);
+    this.#retireVoiceFollowUps();
+  }
+
+  #retireVoiceFollowUps() {
+    if (!this.get("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'voice_calls'")) return;
+    this.transaction(() => {
+      const hasSessions = this.get("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'voice_sessions'");
+      if (hasSessions) {
+        const drafts = this.all(`SELECT cases.id FROM cases
+          JOIN case_controls ON case_controls.case_id = cases.id
+          JOIN voice_calls ON voice_calls.case_id = cases.id
+          JOIN voice_sessions ON voice_sessions.case_id = cases.id
+          WHERE cases.state = 'awaiting_confirmation' AND pending_action = 'reattempt'
+            AND (voice_calls.state = 'answered' OR (voice_calls.state = 'ended' AND handoff_at IS NOT NULL))`);
+        for (const { id } of drafts) {
+          this.run("UPDATE cases SET state = 'awaiting_details', proposed_date = NULL, proposed_slot = NULL WHERE id = ?", id);
+          this.run('UPDATE case_controls SET pending_action = NULL WHERE case_id = ?', id);
+          this.event(id, 'Slot proposal withdrawn', 'Voice follow-up was retired. A fresh slot request in chat is required.');
+        }
+      }
+      this.run(`UPDATE voice_calls SET state = 'cancelled', expires_at = NULL
+        WHERE state IN ('waiting', 'ringing', 'answered', 'calling', 'dispatching')`);
+    });
   }
 
   run(sql, ...params) { return this.db.prepare(sql).run(...params); }
@@ -185,9 +192,6 @@ export class Store {
   suppressed(contactKey) {
     return Boolean(contactKey && this.get('SELECT 1 FROM suppressions WHERE contact_key = ?', contactKey));
   }
-
-  voiceCall(id) { return this.get('SELECT * FROM voice_calls WHERE case_id = ?', id); }
-  voiceSession(id) { return this.get('SELECT turn, heard, prompt, proposed_date, proposed_slot FROM voice_sessions WHERE case_id = ?', id); }
 
   event(caseId, event, detail) {
     this.run('INSERT INTO timeline (case_id, event, detail, time) VALUES (?, ?, ?, ?)',

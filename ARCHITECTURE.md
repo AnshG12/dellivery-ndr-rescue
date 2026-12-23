@@ -27,8 +27,6 @@ The customer link uses a capability token distinct from the eval conversation ID
 | `suppressions` | Customer contact digests scoped to the tenant. Covers related shipments when the TMS supplies the same phone identity. |
 | `messages`, `private_messages` | Ordered safe summaries and templates, plus case-bound encrypted customer turns for the capability-scoped chat and authenticated desk. Historical summaries and legacy encrypted takeover turns remain readable. |
 | `address_drafts` | Encrypted address, editable city and PIN validation status. Cleared after successful correction or opt-out. |
-| `voice_calls` | One follow-up per case, channel, durable call state, deadline, and optional opaque provider reference. |
-| `voice_sessions` | Browser speech turn, playback acknowledgement and the exact date and slot read back for approval. |
 | `operations` | Stable operation ID, action, frozen payload, status and retry timestamps. Address write bodies are encrypted at rest. |
 | `timeline` | Safe event details for ingestion, dialogue, ownership, reminders, retries and shipment outcomes. |
 
@@ -46,7 +44,7 @@ Each confirmed write gets an immutable operation ID and body before network I/O.
 
 The poll worker follows `next_page` through the open feed and deduplicates by tenant and NDR ID. Each sweep stores its initial lookback cutoff and checkpoints after a page is processed. Rate limits and restarts can delay an eligible page without dropping it. Newer NDRs can supersede an unconfirmed proposal for the same shipment. A pending TMS write is reviewed before another case can act on that AWB. The worker also reads shipment status for applied rescue actions and records delivered outcomes once verified. Coverage and throughput depend on the shared sandbox rate budget.
 
-A case with no customer response gets one durable reminder followed by one voice offer when enabled. Eligible English browser reschedule calls stream short audio clips to the server for local recognition. A spoken approval must follow the current readback and match its date and slot. The conversation engine uses the same durable TMS operation for chat and voice. Silence, replaced slots and dropped calls invalidate approval targets. Audio is discarded after processing. Other eligible voice cases play a localized message. Missed and declined calls transfer to ops. The separate phone experiment only targets an approved destination and avoids automatic redial after ambiguous creates. Ownership and outbound voice actions are serialized per shipment. Operator takeover pauses automation. Earlier confirmed operations can still settle.
+A case with no customer response gets one durable chat reminder. If the customer still does not reply, the case transfers to ops. Ownership and reminder actions are serialized per shipment. Operator takeover pauses automation. Earlier confirmed operations can still settle.
 
 The dashboard counts contacted and resolved shipments once per tenant and AWB. Ops search and filters run against the full database before pagination. Resolved includes applied dispositions or opt-out. Verified rescue rate is delivered shipments after an intervention divided by contacted shipments. Median resolution is failed attempt to first applied disposition, with timing measured per NDR case. The rupee metric divides attributable configured spend by verified delivered rescues.
 

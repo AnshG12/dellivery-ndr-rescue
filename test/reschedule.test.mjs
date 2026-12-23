@@ -68,9 +68,9 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
   return { fetchImpl, writes, effects, pinChecks };
 }
 
-async function listen(t, mock, overrides = {}, testClock = clock, agent, voiceFetchImpl, recognizeSpeech) {
+async function listen(t, mock, overrides = {}, testClock = clock, agent) {
   const { server, store, conversations } = createApp({
-    clock: testClock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0, agent, voiceFetchImpl, recognizeSpeech,
+    clock: testClock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0, agent,
     env: {
       ENABLE_EVAL_API: '1', DB_PATH: ':memory:', APP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
       OPS_USERNAME: 'test-operator', OPS_PASSWORD: 'test-password', ...overrides
@@ -640,184 +640,54 @@ test('no reply sends one reminder, hands to ops, and STOP fences operator replie
   assert.equal(mock.writes.length, 1);
 });
 
-test('one unanswered chat reminder opens a browser call that survives restart and continues into chat', async t => {
-  const folder = await mkdtemp(join(tmpdir(), 'dellivery-voice-'));
+test('upgrading a voice case preserves history and requires fresh chat approval', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'dellivery-upgrade-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
-  const env = { ENABLE_WEB_VOICE: '1', REMINDER_MINUTES: '1', HANDOFF_MINUTES: '1',
-    DB_PATH: join(folder, 'voice.sqlite'), APP_ENCRYPTION_KEY: randomBytes(32).toString('base64') };
-  let now = clock().getTime();
+  const env = {
+    DB_PATH: join(folder, 'rescue.sqlite'), APP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    ENABLE_SANDBOX_SEED: '1', TMS_API_KEY: fixture.apiKey
+  };
   const mock = mockTms();
-  const first = await listen(t, mock, env, () => new Date(now));
-  const start = await open(first.request);
-  const id = start.data.conversation_id;
-  assert.deepEqual(Object.keys(start.data).sort(), ['conversation_id', 'messages']);
-  const path = `/api/chat/${first.store.case(id).chat_token}`;
-  const ops = `/api/ops/cases/${id}`;
-  assert.equal((await first.request(path)).data.voice_call, null);
-  now += 60_000;
-  await first.conversations.processReminders();
-  assert.equal((await first.request(path)).data.voice_call, null);
-  now += 60_000;
-  await Promise.all([first.conversations.processReminders(), first.conversations.processReminders()]);
-  assert.deepEqual((await first.request(path)).data.voice_call, { state: 'ringing' });
+  const first = await listen(t, mock, env);
+  const { store } = first;
+  const id = (await open(first.request)).data.conversation_id;
+  const path = `/api/chat/${store.case(id).chat_token}`;
+  await first.request(path + '/messages', { text: 'Tomorrow morning' });
+  store.db.exec(`
+    CREATE TABLE voice_calls (
+      case_id TEXT PRIMARY KEY REFERENCES cases(id), state TEXT NOT NULL, expires_at INTEGER
+    );
+    CREATE TABLE voice_sessions (case_id TEXT PRIMARY KEY REFERENCES voice_calls(case_id));
+  `);
+  store.run("INSERT INTO voice_calls VALUES (?, 'answered', ?)", id, clock().getTime() + 60_000);
+  store.run('INSERT INTO voice_sessions VALUES (?)', id);
+  store.event(id, 'Voice call answered', 'Customer accepted the call.');
   await first.close();
 
-  const { request, conversations } = await listen(t, mock, env, () => new Date(now));
-  await conversations.processReminders();
-  assert.deepEqual((await request(path)).data.voice_call, { state: 'ringing' });
-  const answer = await request(path + '/voice', { action: 'answer' });
-  assert.equal(answer.data.voice_call.state, 'answered');
-  assert.match(answer.data.voice_call.text, /reply in the Dellivery chat/);
-  assert.equal((await request(path + '/voice', { action: 'answer' })).status, 409);
-  assert.equal((await request(path + '/voice', { action: 'complete' })).data.voice_call, null);
+  const { request, store: upgraded, close } = await listen(t, mock, env);
+  const opening = await request(path);
+  assert.equal(opening.data.state, 'awaiting_details');
+  assert.equal(opening.data.pending_action, null);
+  assert.ok(!Object.hasOwn(opening.data, 'voice_call'));
+  assert.equal(opening.data.messages.find(message => message.actor === 'customer').text, 'Tomorrow morning');
+  assert.equal(upgraded.get('SELECT state FROM voice_calls WHERE case_id = ?', id).state, 'cancelled');
+  assert.ok(upgraded.timeline(id).some(event => event.event === 'Voice call answered'));
+  assert.equal((await request(path + '/voice', { action: 'answer' })).status, 404);
+  assert.equal((await request(path + '/voice/turn', Buffer.alloc(3200))).status, 404);
+  assert.equal((await request('/voice-audio.mjs')).status, 404);
+  assert.equal((await request('/api/ops/demo', { voice_demo: 'phone' }, opsAuth)).status, 400);
+  assert.equal((await request(path + '/messages', { text: 'Yes' })).data.state, 'awaiting_details');
   assert.equal(mock.writes.length, 0);
   assert.equal((await request(path + '/messages', { text: 'Tomorrow evening' })).data.state, 'awaiting_confirmation');
   assert.equal((await request(path + '/messages', { text: 'Yes' })).data.state, 'scheduled');
-  const timeline = (await request(ops, undefined, opsAuth)).data.timeline.map(entry => entry.event);
-  assert.deepEqual(timeline.filter(event => event === 'Reminder sent' || event.startsWith('Voice call')),
-    ['Reminder sent', 'Voice call offered', 'Voice call answered', 'Voice call completed']);
   assert.equal(mock.writes.length, 1);
+  assert.equal(JSON.parse(mock.writes[0].payload).slot, 'evening');
+  await close();
+
+  const restarted = await listen(t, mock, env);
+  assert.equal(restarted.store.case(id).state, 'scheduled');
+  assert.equal(restarted.store.timeline(id).filter(event => event.event === 'Slot proposal withdrawn').length, 1);
 });
-
-async function voiceScenario(t, utterances) {
-  const mock = mockTms();
-  let now = clock().getTime();
-  const { request, store, conversations } = await listen(t, mock, {
-    ENABLE_WEB_VOICE: '1', REMINDER_MINUTES: '1', HANDOFF_MINUTES: '1'
-  }, () => new Date(now), async () => assert.fail('Voice turns must stay out of Gemini'), undefined, async () => utterances.shift() ?? '');
-  const id = (await open(request)).data.conversation_id;
-  const path = `/api/chat/${store.case(id).chat_token}`;
-  for (let i = 0; i < 2; i++) {
-    now += 60_000;
-    await conversations.processReminders();
-  }
-  const call = await request(path + '/voice', { action: 'answer' });
-  assert.equal(call.data.voice_call.two_way, true);
-  const heard = turn => request(path + '/voice', { action: 'heard', turn });
-  const voice = turn => request(path + '/voice/turn', Buffer.alloc(3200), undefined, { 'x-voice-turn': String(turn) });
-  await heard(0);
-  const proposal = await voice(0);
-  assert.equal(proposal.data.state, 'awaiting_confirmation');
-  assert.match(proposal.data.voice_call.text, /Tuesday, 22 December in the afternoon.*India Standard Time/);
-  return { mock, request, store, path, id, heard, voice };
-}
-
-test('spoken correction needs its own readback and confirmation writes once', async t => {
-  const { mock, store, id, heard, voice } = await voiceScenario(t, ['tomorrow afternoon', 'evening instead', 'yes please']);
-  assert.equal((await voice(1)).status, 409);
-  await heard(1);
-  const correction = await voice(1);
-  assert.match(correction.data.voice_call.text, /Tuesday, 22 December in the evening.*India Standard Time/);
-  assert.equal((await heard(1)).status, 409);
-  assert.equal((await voice(1)).status, 409);
-  assert.equal((await voice(2)).status, 409);
-  assert.equal(mock.writes.length, 0);
-  await heard(2);
-  const booked = await voice(2);
-  assert.equal(booked.data.state, 'scheduled');
-  assert.match(booked.data.spoken, /evening.*India Standard Time/);
-  assert.equal((await voice(2)).status, 409);
-  assert.equal(mock.writes.length, 1);
-  assert.match(JSON.parse(mock.writes[0].payload).note, /voice call/);
-  assert.deepEqual(store.timeline(id).filter(event => event.event === 'Re-attempt scheduled').length, 1);
-});
-
-for (const outcome of ['hangup', 'silence', 'ambiguous', 'STOP', 'takeover']) {
-  test(`voice ${outcome} cannot confirm a pending delivery slot`, async t => {
-    const next = outcome === 'ambiguous' ? 'tomorrow afternoon or evening' : outcome === 'STOP' ? 'stop' : '';
-    const { mock, request, path, id, heard, voice } = await voiceScenario(t, ['tomorrow afternoon', next, 'yes']);
-    await heard(1);
-    if (outcome === 'hangup') {
-      assert.equal((await request(path + '/voice', { action: 'hangup' })).data.state, 'awaiting_details');
-      assert.equal((await voice(1)).status, 409);
-      assert.equal((await request(path + '/messages', { text: 'Yes' })).data.state, 'awaiting_details');
-    } else if (outcome === 'takeover') {
-      await request(`/api/ops/cases/${id}/ownership`, { owner: 'ops' }, opsAuth);
-      assert.equal((await voice(1)).status, 409);
-    } else {
-      const after = await voice(1);
-      if (outcome === 'STOP') {
-        assert.equal(after.data.state, 'opted_out');
-        assert.equal(mock.writes.length, 1);
-        assert.match(mock.writes[0].path, /\/opt-out$/);
-      } else {
-        assert.equal(after.data.state, 'awaiting_details');
-        await heard(2);
-        assert.equal((await voice(2)).data.state, 'awaiting_details');
-      }
-    }
-    assert.equal(mock.writes.filter(write => write.path.endsWith('/reattempt')).length, 0);
-  });
-}
-
-for (const scenario of ['chat reply', 'STOP', 'operator takeover', 'no answer', 'decline']) {
-  test(`web voice sends no additional call after ${scenario}`, async t => {
-    const mock = mockTms();
-    let now = clock().getTime();
-    const { request, store, conversations } = await listen(t, mock, {
-      ENABLE_WEB_VOICE: '1', REMINDER_MINUTES: '1', HANDOFF_MINUTES: '1', VOICE_RING_SECONDS: '15'
-    }, () => new Date(now));
-    const id = (await open(request)).data.conversation_id;
-    const path = `/api/chat/${store.case(id).chat_token}`;
-    now += 60_000;
-    await conversations.processReminders();
-    if (scenario === 'chat reply') await request(path + '/messages', { text: 'I was away' });
-    if (scenario === 'operator takeover') await request(`/api/ops/cases/${id}/ownership`, { owner: 'ops' }, opsAuth);
-    now += 60_000;
-    await conversations.processReminders();
-    const expectedOffer = !['chat reply', 'operator takeover'].includes(scenario);
-    assert.equal((await request(path)).data.voice_call?.state, expectedOffer ? 'ringing' : undefined);
-    if (scenario === 'STOP') await request(path + '/messages', { text: 'STOP' });
-    if (scenario === 'decline') assert.equal((await request(path + '/voice', { action: 'decline' })).status, 200);
-    now += 30_000;
-    await conversations.processReminders();
-    await conversations.processReminders();
-    if (scenario === 'no answer' || scenario === 'decline') assert.equal(store.case(id).owner, 'ops');
-    if (scenario === 'STOP') assert.equal(store.case(id).state, 'opted_out');
-    assert.equal((await request(path + '/voice', { action: 'answer' })).status, 409);
-    assert.equal(store.timeline(id).filter(event => event.event === 'Voice call offered').length, Number(expectedOffer));
-    assert.equal(mock.writes.length, scenario === 'STOP' ? 1 : 0);
-  });
-}
-
-for (const loseResponse of [false, true]) {
-  test(`phone demo uses one approved destination${loseResponse ? ' when the provider loses the create response' : ' and reads the result'}`, async t => {
-    const mock = mockTms();
-    const providerCalls = [];
-    const env = { ENABLE_SANDBOX_SEED: '1', TMS_API_KEY: fixture.apiKey, ENABLE_TWILIO_VOICE_DEMO: '1',
-      TWILIO_ACCOUNT_SID: `AC${'1'.repeat(32)}`, TWILIO_AUTH_TOKEN: 'synthetic-voice-token',
-      TWILIO_FROM: '+12025550101', TWILIO_TEST_TO: '+12025550102' };
-    const voiceFetch = async (url, options) => {
-      providerCalls.push({ url, method: options.method, body: options.body });
-      assert.match(url, /^https:\/\/api\.twilio\.com\//);
-      if (options.method === 'GET') return Response.json({ status: 'completed' });
-      if (loseResponse) throw new TypeError('Successful dial lost response');
-      return Response.json({ sid: `CA${'2'.repeat(32)}` }, { status: 201 });
-    };
-    let now = clock().getTime();
-    const { request, store, conversations } = await listen(t, {
-      fetchImpl: (url, options) => url.pathname === '/v1/sandbox/ndr'
-        ? Response.json({ awb: fixture.awb }, { status: 201 }) : mock.fetchImpl(url, options)
-    }, env, () => new Date(now), undefined, voiceFetch);
-    assert.equal((await request('/api/ops/demo', { voice_demo: 'phone' })).status, 401);
-    const demo = await request('/api/ops/demo', { voice_demo: 'phone', to: '+12025550103' }, opsAuth);
-    assert.equal(demo.status, 201);
-    const id = demo.data.id;
-    for (const delay of [10_000, 10_000, 5_000, 5_000]) {
-      now += delay;
-      await conversations.processReminders();
-    }
-    const dial = providerCalls.filter(call => call.method === 'POST');
-    assert.equal(dial.length, 1);
-    assert.equal(dial[0].body.get('To'), env.TWILIO_TEST_TO);
-    assert.match(dial[0].body.get('Twiml'), /reply in the Dellivery chat/);
-    const timeline = store.timeline(id);
-    assert.ok(timeline.some(event => event.event === (loseResponse ? 'Voice call unconfirmed' : 'Voice call completed')));
-    assert.equal(store.case(id).owner, loseResponse ? 'ops' : 'agent');
-    assert.doesNotMatch(JSON.stringify(timeline), /12025550102|synthetic-voice-token/);
-    assert.equal(mock.writes.length, 0);
-  });
-}
 
 test('brand policy sends disabled actions to ops before making a TMS write', async t => {
   const mock = mockTms({ reason: 'COD_NOT_READY' });

@@ -47,23 +47,13 @@ The first route reads the NDR under the supplied tenant key. The second waits fo
 | --- | --- |
 | Ingestion and TMS | Paginated NDR polling for fresh cases, shared per-key rate limiting, backoff, retry recovery and idempotent writes. |
 | Customer chat | Gemini interprets free-form turns and selects the next step. Case-specific openings, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
-| Safety and escalation | STOP, polite abuse close, refusal handling, approved replies, one reminder and one voice follow-up for unanswered cases. Missed or declined calls hand off to ops. The local fallback requires fresh approval after failed or withheld inference. |
+| Safety and escalation | STOP, polite abuse close, refusal handling, approved replies, one reminder for unanswered cases, followed by an ops handoff. The local fallback requires fresh approval after failed or withheld inference. |
 | Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
 | Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
 | Brand settings | Optional per-brand tone, languages and allowed actions in `BRAND_POLICIES`. |
-| Channel | Railway-hosted web chat, live sandbox TMS, and an in-browser voice call. A separate phone-line test can be enabled by ops. |
+| Channel | Railway-hosted web chat and live sandbox TMS. |
 
 Reminder and handoff intervals default to 60 and 30 minutes. Shorter values can exercise the demo. `ENABLE_NDR_POLL` watches new NDRs for the configured tenant and reconciles delivery outcomes when the TMS exposes them. Set `PILOT_SPEND_INR` to attributable spend for the displayed cohort. The cost card is unavailable until both spend and a verified delivery are present.
-
-## Voice follow-up
-
-Set `ENABLE_WEB_VOICE=1` to offer a browser call after an unanswered chat reminder. For an English reschedule, choose **Answer voice call**, wait for playback, then choose **Record reply**. Allow microphone access if asked. Once the input meter appears, say a short reply like “Tomorrow afternoon,” then choose **Stop recording**. Listen to the exact date and slot in IST, then record a separate “Yes” to confirm. If the meter stays flat, check the browser’s selected microphone or continue in chat. The hosted container runs speech recognition locally. For local development, point `VOICE_ASR_PYTHON` at a Python environment with PocketSphinx 5.0.4. Other demo languages and shipment actions use the localized one-way voice message. [Microphone access](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia) · [PocketSphinx](https://pocketsphinx.readthedocs.io/en/latest/pocketsphinx.html)
-
-Choose **Voice demo** in ops for a synthetic case with a reminder after roughly ten seconds and a call after roughly ten more seconds. The demo also accepts a prerecorded spoken example through the same speech pipeline. Call turns and the TMS outcome appear in the ops timeline. The chat and authenticated conversation view show exact customer messages, with encrypted case-bound storage. Eval replies and timeline summaries use safe copy. The ring window defaults to 120 seconds, and missed or declined calls go to ops.
-
-The hosted build uses an offline Indian-English model to recover clear day-and-time requests that the primary recognizer misses. Local installs can use the same fallback by installing `vosk==0.3.45` in the speech environment and setting `VOICE_SLOT_MODEL` to the extracted model directory. The existing recognizer still handles spoken approvals and STOP. [Vosk Indian-English models](https://alphacephei.com/vosk/models)
-
-The optional **Phone test call** experiment requires `ENABLE_TWILIO_VOICE_DEMO=1`, a Twilio account with custom TwiML access, and the four `TWILIO_*` environment settings in `.env.example`. Only the approved `TWILIO_TEST_TO` number is dialed, from the authenticated ops demo. The phone adapter writes one attempt and polls for its status. An ambiguous create response goes to ops without an automatic redial. [Twilio Call API](https://www.twilio.com/docs/voice/api/call-resource) · [Twilio trial limitations](https://www.twilio.com/docs/usage/trials/try-out-voice)
 
 ## Verify
 

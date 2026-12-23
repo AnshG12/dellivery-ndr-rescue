@@ -1,5 +1,3 @@
-import { pcmVoice, recordVoice } from './voice-audio.mjs';
-
 const app = document.querySelector('#app');
 const statusLabels = {
   awaiting_details: 'Needs slot',
@@ -83,7 +81,6 @@ async function chat(token) {
           <div><h1>Delivery support</h1><p id="brand" class="subdued"></p></div>
           <div id="state"></div>
         </header>
-        <section id="voice-call" class="voice-call" aria-label="Delivery voice call" aria-live="polite" hidden></section>
         <div class="chat-body" id="transcript" role="log" aria-label="Messages"></div>
         <section class="compose" aria-label="Send a message">
           <div id="shortcuts" class="chips"></div>
@@ -103,15 +100,8 @@ async function chat(token) {
   const sendButton = document.querySelector('#send');
   const choices = document.querySelector('#shortcuts');
   const status = document.querySelector('#chat-status');
-  const callPanel = document.querySelector('#voice-call');
   let snapshot;
   let sending = false;
-  let voiceBusy = false;
-  let callState;
-  let speech;
-  let recording;
-  let capture;
-  let voiceFinished = false;
   let version = 0;
   const path = `/api/chat/${token}`;
 
@@ -122,180 +112,11 @@ async function chat(token) {
     choices.append(button);
   }
 
-  function callButton(label, action, style = '') {
-    const button = element('button', style, label);
-    button.type = 'button';
-    button.addEventListener('click', action);
-    return button;
-  }
-
-  function renderVoice(call) {
-    const nextState = call?.two_way ? `turn:${call.turn}:${call.heard}` : call?.state ?? (voiceFinished ? 'finished' : null);
-    if (callState === nextState) return;
-    callState = nextState;
-    capture?.abort();
-    if (!call) {
-      if (speech) {
-        speech.onend = speech.onerror = null;
-        window.speechSynthesis.cancel();
-        speech = null;
-      }
-      callPanel.hidden = !voiceFinished;
-      callPanel.replaceChildren(element('strong', '', 'Voice message complete'),
-        element('p', '', 'Reply in the chat to continue.'));
-      return;
-    }
-    callPanel.hidden = false;
-    if (call.state === 'ringing') {
-      const actions = element('div', 'voice-actions');
-      actions.append(callButton('Answer voice call', () => voiceAction('answer')),
-        callButton('Decline', () => voiceAction('decline'), 'secondary'));
-      callPanel.replaceChildren(element('strong', '', 'Incoming call from Dellivery'), actions);
-    } else if (call.two_way) {
-      const actions = element('div', 'voice-actions');
-      const micStatus = element('p', 'status-message');
-      micStatus.setAttribute('role', 'status');
-      const meter = element('meter');
-      meter.setAttribute('aria-label', 'Microphone level');
-      meter.max = 1;
-      meter.hidden = true;
-      const record = callButton('Record reply', () => speakReply(call, record, micStatus, meter));
-      record.disabled = !call.heard;
-      if (call.heard) micStatus.textContent = 'Wait for the microphone, then speak a short reply in English.';
-      actions.append(callButton('Replay prompt', () => playVoice(call), 'secondary'), record,
-        callButton('End call', () => {
-          capture?.abort();
-          void voiceAction('hangup');
-        }, 'secondary'));
-      if (call.sample_allowed) {
-        const clip = element('input');
-        clip.type = 'file';
-        clip.accept = 'audio/*,.wav';
-        clip.setAttribute('aria-label', 'Upload a spoken test reply');
-        clip.disabled = !call.heard;
-        clip.addEventListener('change', () => {
-          if (!capture && clip.files[0]) void sendVoiceAudio(call, () => pcmVoice(clip.files[0]));
-        });
-        actions.append(clip);
-      }
-      callPanel.replaceChildren(element('strong', '', 'Delivery reschedule call'), element('p', '', call.text), actions, micStatus, meter);
-    } else {
-      const actions = element('div', 'voice-actions');
-      actions.append(callButton('Play voice message', () => playVoice(call), 'secondary'));
-      callPanel.replaceChildren(element('strong', '', 'Dellivery voice message'), element('p', '', call.text), actions);
-    }
-  }
-
-  function playVoice(call) {
-    if (speech || capture) return;
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-      status.textContent = 'Voice playback is unavailable. The message is visible above.';
-      return;
-    }
-    const utterance = new SpeechSynthesisUtterance(call.text);
-    utterance.lang = call.locale;
-    utterance.onend = () => {
-      speech = null;
-      if (!call.final) void voiceAction(call.two_way ? 'heard' : 'complete', call.turn);
-    };
-    utterance.onerror = () => {
-      speech = null;
-      status.textContent = 'Voice playback could not start. You can play the message again or read it above.';
-    };
-    speech = utterance;
-    window.speechSynthesis.speak(utterance);
-  }
-
-  async function speakReply(call, button, micStatus, meter) {
-    if (capture && recording) return recording.stop();
-    if (speech || voiceBusy || capture) return;
-    const controller = new AbortController();
-    capture = controller;
-    button.disabled = true;
-    micStatus.textContent = 'Waiting for microphone access…';
-    let receivingAudio = false;
-    try {
-      recording = await recordVoice({
-        signal: controller.signal,
-        onLevel: level => {
-          if (!receivingAudio) {
-            receivingAudio = true;
-            micStatus.textContent = 'Microphone on. Speak now, then stop recording. You have up to six seconds.';
-            button.disabled = false;
-          }
-          meter.value = level;
-        }
-      });
-      if (controller.signal.aborted) return;
-      button.textContent = 'Stop recording';
-      micStatus.textContent = 'Starting microphone…';
-      meter.value = 0;
-      meter.hidden = false;
-      const { pcm, heard } = await recording.audio;
-      if (controller.signal.aborted) return;
-      capture = null;
-      button.disabled = true;
-      meter.hidden = true;
-      micStatus.textContent = 'Checking your reply…';
-      await sendVoiceAudio(call, () => pcm, heard ? '' : 'No microphone signal was detected. Check your selected input or reply in chat.');
-    } catch (error) {
-      if (!controller.signal.aborted) micStatus.textContent = error.message;
-    } finally {
-      if (capture === controller) capture = null;
-      recording = null;
-      button.textContent = 'Record reply';
-      button.disabled = false;
-      meter.hidden = true;
-    }
-  }
-
-  async function sendVoiceAudio(call, readPcm, inputStatus = '') {
-    if (voiceBusy || sending || speech || !snapshot.voice_call?.two_way || snapshot.voice_call.turn !== call.turn) return;
-    voiceBusy = true;
-    version++;
-    status.textContent = 'Checking your voice reply…';
-    try {
-      const pcm = await readPcm();
-      const response = await fetch(`${path}/voice/turn`, {
-        method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-voice-turn': String(call.turn) }, body: pcm
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? 'Voice request failed.');
-      voiceFinished = !data.voice_call;
-      render(data);
-      status.textContent = chatStatus(data) || inputStatus;
-      if (data.spoken) playVoice({ text: data.spoken, locale: 'en-IN', final: true });
-      else if (data.voice_call?.two_way) playVoice(data.voice_call);
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      voiceBusy = false;
-    }
-  }
-
-  async function voiceAction(action, turn) {
-    if (voiceBusy || sending) return;
-    voiceBusy = true;
-    version++;
-    try {
-      const data = await request(`${path}/voice`, { action, turn });
-      if (action === 'complete' || action === 'hangup') voiceFinished = true;
-      render(data);
-      if (action === 'answer' && data.voice_call?.state === 'answered') playVoice(data.voice_call);
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      voiceBusy = false;
-    }
-  }
-
   function render(data) {
     const sameMessages = JSON.stringify(data.messages) === JSON.stringify(snapshot?.messages);
     const sameState = data.state === snapshot?.state && data.owner === snapshot?.owner && data.pending_action === snapshot?.pending_action
-      && Boolean(data.voice_call?.two_way) === Boolean(snapshot?.voice_call?.two_way)
       && JSON.stringify(data.dates) === JSON.stringify(snapshot?.dates);
     snapshot = data;
-    renderVoice(data.voice_call);
     brand.textContent = data.brand + ' shipment';
     if (!sameMessages) {
       const bubbles = data.messages.map(message => {
@@ -314,7 +135,7 @@ async function chat(token) {
     choices.replaceChildren();
     form.hidden = data.state === 'opted_out';
     status.textContent = chatStatus(data);
-    if (data.owner === 'ops' || data.voice_call?.two_way) return;
+    if (data.owner === 'ops') return;
     if (data.state === 'awaiting_details' && data.reason === 'COD_NOT_READY') shortcut('Pay online', 'I want to pay online');
     if (data.state === 'awaiting_details' && data.reason === 'CUSTOMER_REFUSED') shortcut('Return shipment', 'Return it');
     if (data.state === 'awaiting_details' && !address) {
@@ -330,9 +151,8 @@ async function chat(token) {
   }
 
   async function send(text) {
-    if (sending || voiceBusy || !text.trim()) return;
+    if (sending || !text.trim()) return;
     sending = true;
-    voiceFinished = false;
     version++;
     sendButton.disabled = true;
     input.disabled = true;
@@ -356,12 +176,6 @@ async function chat(token) {
     event.preventDefault();
     send(input.value);
   });
-  window.addEventListener('pagehide', () => {
-    capture?.abort();
-    if (snapshot?.voice_call?.two_way) fetch(`${path}/voice`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'hangup' }), keepalive: true
-    }).catch(() => {});
-  });
   try {
     render(await request(path));
   } catch (error) {
@@ -369,11 +183,11 @@ async function chat(token) {
     return;
   }
   setInterval(async () => {
-    if (sending || voiceBusy || document.hidden) return;
+    if (sending || document.hidden) return;
     const current = version;
     try {
       const data = await request(path);
-      if (!sending && !voiceBusy && current === version) render(data);
+      if (!sending && current === version) render(data);
     } catch {
       // Keep the last readable transcript during a brief outage.
     }
@@ -396,8 +210,6 @@ async function ops() {
           <button id="address-demo" hidden type="button">Address demo</button>
           <button id="prepaid-demo" hidden type="button">Prepaid demo</button>
           <button id="return-demo" hidden type="button">Return demo</button>
-          <button id="voice-demo" hidden type="button">Voice demo</button>
-          <button id="phone-demo" hidden type="button">Phone test call</button>
         </div>
       </header>
       <p id="ops-status" class="status-message" role="status"></p>
@@ -434,8 +246,7 @@ async function ops() {
   const awb = document.querySelector('#awb');
   const demoButtons = {
     '#demo': { reason_code: 'CUSTOMER_NOT_REACHABLE' }, '#address-demo': { reason_code: 'ADDRESS_ISSUE' },
-    '#prepaid-demo': { reason_code: 'COD_NOT_READY' }, '#return-demo': { reason_code: 'CUSTOMER_REFUSED' },
-    '#voice-demo': { voice_demo: 'web' }, '#phone-demo': { voice_demo: 'phone' }
+    '#prepaid-demo': { reason_code: 'COD_NOT_READY' }, '#return-demo': { reason_code: 'CUSTOMER_REFUSED' }
   };
   const search = document.querySelector('#search');
   const reason = document.querySelector('#reason');
@@ -574,7 +385,7 @@ async function ops() {
     const data = await request(`/api/ops/cases?${query}`);
     if (version !== filtersVersion) return;
     form.hidden = !data.can_start;
-    for (const selector of Object.keys(demoButtons)) document.querySelector(selector).hidden = selector === '#phone-demo' ? !data.can_phone_demo : !data.can_seed;
+    for (const selector of Object.keys(demoButtons)) document.querySelector(selector).hidden = !data.can_seed;
     if (!selected && data.cases.length) select(data.cases[0].id);
     cases = data.cases;
     previousPage.disabled = data.page === 1;
