@@ -61,6 +61,8 @@ Set `ENABLE_WEB_VOICE=1` to offer a browser call after an unanswered chat remind
 
 Choose **Voice demo** in ops for a synthetic case with a reminder after roughly ten seconds and a call after roughly ten more seconds. The demo also accepts a prerecorded spoken example through the same speech pipeline. Call turns and the TMS outcome appear in the ops timeline. The chat and authenticated conversation view show exact customer messages, with encrypted case-bound storage. Eval replies and timeline summaries use safe copy. The ring window defaults to 120 seconds, and missed or declined calls go to ops.
 
+The hosted build uses an offline Indian-English model to recover clear day-and-time requests that the primary recognizer misses. Local installs can use the same fallback by installing `vosk==0.3.45` in the speech environment and setting `VOICE_SLOT_MODEL` to the extracted model directory. The existing recognizer still handles spoken approvals and STOP. [Vosk Indian-English models](https://alphacephei.com/vosk/models)
+
 The optional **Phone test call** experiment requires `ENABLE_TWILIO_VOICE_DEMO=1`, a Twilio account with custom TwiML access, and the four `TWILIO_*` environment settings in `.env.example`. Only the approved `TWILIO_TEST_TO` number is dialed, from the authenticated ops demo. The phone adapter writes one attempt and polls for its status. An ambiguous create response goes to ops without an automatic redial. [Twilio Call API](https://www.twilio.com/docs/voice/api/call-resource) · [Twilio trial limitations](https://www.twilio.com/docs/usage/trials/try-out-voice)
 
 ## Verify
