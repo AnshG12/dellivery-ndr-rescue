@@ -1,3 +1,5 @@
+import { pcmVoice, recordVoice } from './voice-audio.mjs';
+
 const app = document.querySelector('#app');
 const statusLabels = {
   awaiting_details: 'Needs slot',
@@ -107,6 +109,7 @@ async function chat(token) {
   let voiceBusy = false;
   let callState;
   let speech;
+  let recording;
   let voiceFinished = false;
   let version = 0;
   const path = `/api/chat/${token}`;
@@ -126,10 +129,11 @@ async function chat(token) {
   }
 
   function renderVoice(call) {
-    const nextState = call?.state ?? (voiceFinished ? 'finished' : null);
+    const nextState = call?.two_way ? `turn:${call.turn}:${call.heard}` : call?.state ?? (voiceFinished ? 'finished' : null);
     if (callState === nextState) return;
     callState = nextState;
     if (!call) {
+      recording?.stop();
       if (speech) {
         speech.onend = speech.onerror = null;
         window.speechSynthesis.cancel();
@@ -146,6 +150,22 @@ async function chat(token) {
       actions.append(callButton('Answer voice call', () => voiceAction('answer')),
         callButton('Decline', () => voiceAction('decline'), 'secondary'));
       callPanel.replaceChildren(element('strong', '', 'Incoming call from Dellivery'), actions);
+    } else if (call.two_way) {
+      const actions = element('div', 'voice-actions');
+      const record = callButton('Record reply', () => speakReply(call, record));
+      record.disabled = !call.heard;
+      actions.append(callButton('Replay prompt', () => playVoice(call), 'secondary'), record,
+        callButton('End call', () => voiceAction('hangup'), 'secondary'));
+      if (call.sample_allowed) {
+        const clip = element('input');
+        clip.type = 'file';
+        clip.accept = 'audio/*,.wav';
+        clip.setAttribute('aria-label', 'Upload a spoken test reply');
+        clip.disabled = !call.heard;
+        clip.addEventListener('change', () => { if (clip.files[0]) void sendVoiceAudio(call, clip.files[0]); });
+        actions.append(clip);
+      }
+      callPanel.replaceChildren(element('strong', '', 'Delivery reschedule call'), element('p', '', call.text), actions);
     } else {
       const actions = element('div', 'voice-actions');
       actions.append(callButton('Play voice message', () => playVoice(call), 'secondary'));
@@ -163,7 +183,7 @@ async function chat(token) {
     utterance.lang = call.locale;
     utterance.onend = () => {
       speech = null;
-      void voiceAction('complete');
+      if (!call.final) void voiceAction(call.two_way ? 'heard' : 'complete', call.turn);
     };
     utterance.onerror = () => {
       speech = null;
@@ -173,13 +193,57 @@ async function chat(token) {
     window.speechSynthesis.speak(utterance);
   }
 
-  async function voiceAction(action) {
+  async function speakReply(call, button) {
+    if (recording) return recording.stop();
+    if (speech || voiceBusy) return;
+    button.disabled = true;
+    try {
+      recording = await recordVoice();
+      if (snapshot.voice_call?.turn !== call.turn || !snapshot.voice_call?.two_way) recording.stop();
+      button.textContent = 'Stop recording';
+      button.disabled = false;
+      const audio = await recording.audio;
+      await sendVoiceAudio(call, audio);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      recording = null;
+      button.textContent = 'Record reply';
+      button.disabled = false;
+    }
+  }
+
+  async function sendVoiceAudio(call, blob) {
+    if (voiceBusy || sending || speech || !snapshot.voice_call?.two_way || snapshot.voice_call.turn !== call.turn) return;
+    voiceBusy = true;
+    version++;
+    status.textContent = 'Listening to your reply…';
+    try {
+      const pcm = await pcmVoice(blob);
+      const response = await fetch(`${path}/voice/turn`, {
+        method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-voice-turn': String(call.turn) }, body: pcm
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? 'Voice request failed.');
+      voiceFinished = !data.voice_call;
+      render(data);
+      status.textContent = chatStatus(data);
+      if (data.spoken) playVoice({ text: data.spoken, locale: 'en-IN', final: true });
+      else if (data.voice_call?.two_way) playVoice(data.voice_call);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      voiceBusy = false;
+    }
+  }
+
+  async function voiceAction(action, turn) {
     if (voiceBusy || sending) return;
     voiceBusy = true;
     version++;
     try {
-      const data = await request(`${path}/voice`, { action });
-      if (action === 'complete') voiceFinished = true;
+      const data = await request(`${path}/voice`, { action, turn });
+      if (action === 'complete' || action === 'hangup') voiceFinished = true;
       render(data);
       if (action === 'answer' && data.voice_call?.state === 'answered') playVoice(data.voice_call);
     } catch (error) {
@@ -192,6 +256,7 @@ async function chat(token) {
   function render(data) {
     const sameMessages = JSON.stringify(data.messages) === JSON.stringify(snapshot?.messages);
     const sameState = data.state === snapshot?.state && data.owner === snapshot?.owner && data.pending_action === snapshot?.pending_action
+      && Boolean(data.voice_call?.two_way) === Boolean(snapshot?.voice_call?.two_way)
       && JSON.stringify(data.dates) === JSON.stringify(snapshot?.dates);
     snapshot = data;
     renderVoice(data.voice_call);
@@ -213,7 +278,7 @@ async function chat(token) {
     choices.replaceChildren();
     form.hidden = data.state === 'opted_out';
     status.textContent = chatStatus(data);
-    if (data.owner === 'ops') return;
+    if (data.owner === 'ops' || data.voice_call?.two_way) return;
     if (data.state === 'awaiting_details' && data.reason === 'COD_NOT_READY') shortcut('Pay online', 'I want to pay online');
     if (data.state === 'awaiting_details' && data.reason === 'CUSTOMER_REFUSED') shortcut('Return shipment', 'Return it');
     if (data.state === 'awaiting_details' && !address) {
@@ -254,6 +319,12 @@ async function chat(token) {
   form.addEventListener('submit', event => {
     event.preventDefault();
     send(input.value);
+  });
+  window.addEventListener('pagehide', () => {
+    recording?.stop();
+    if (snapshot?.voice_call?.two_way) fetch(`${path}/voice`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'hangup' }), keepalive: true
+    }).catch(() => {});
   });
   try {
     render(await request(path));

@@ -66,6 +66,14 @@ export class Store {
         expires_at INTEGER,
         provider_sid TEXT
       );
+      CREATE TABLE IF NOT EXISTS voice_sessions (
+        case_id TEXT PRIMARY KEY REFERENCES voice_calls(case_id),
+        turn INTEGER NOT NULL DEFAULT 0,
+        heard INTEGER NOT NULL DEFAULT 0,
+        prompt TEXT NOT NULL,
+        proposed_date TEXT,
+        proposed_slot TEXT
+      );
       CREATE TABLE IF NOT EXISTS ndr_scans (
         scope TEXT PRIMARY KEY,
         page INTEGER NOT NULL,
@@ -179,6 +187,7 @@ export class Store {
   }
 
   voiceCall(id) { return this.get('SELECT * FROM voice_calls WHERE case_id = ?', id); }
+  voiceSession(id) { return this.get('SELECT turn, heard, prompt, proposed_date, proposed_slot FROM voice_sessions WHERE case_id = ?', id); }
 
   event(caseId, event, detail) {
     this.run('INSERT INTO timeline (case_id, event, detail, time) VALUES (?, ?, ?, ?)',
@@ -197,13 +206,17 @@ export class Store {
   }
 
   customerTurn(id, raw) {
-    const seq = this.message(id, 'customer', 'Replied to the operator.');
-    this.run('INSERT INTO private_messages VALUES (?, ?)', seq, this.#seal(raw, `turn:${seq}`));
+    const seq = this.message(id, 'customer', 'Customer replied.');
+    this.run('INSERT INTO private_messages VALUES (?, ?)', seq, 'v2:' + this.#seal(raw, `turn:${id}:${seq}`));
   }
 
-  operatorMessages(id) {
+  conversationMessages(id) {
     return this.all('SELECT seq, actor, text, time, encrypted_text FROM messages LEFT JOIN private_messages USING(seq) WHERE case_id = ? ORDER BY seq', id)
-      .map(({ seq, actor, text, time, encrypted_text }) => ({ actor, text: encrypted_text ? this.#unseal(encrypted_text, `turn:${seq}`) : text, time }));
+      .map(({ seq, actor, text, time, encrypted_text }) => {
+        if (encrypted_text?.startsWith('v2:')) text = this.#unseal(encrypted_text.slice(3), `turn:${id}:${seq}`);
+        else if (encrypted_text) text = this.#unseal(encrypted_text, `turn:${seq}`);
+        return { actor, text, time };
+      });
   }
 
   addressDraft(id) {
@@ -259,7 +272,7 @@ export class Store {
 
   dueContacts(now) {
     return this.all(`SELECT id FROM cases JOIN case_controls ON case_id = id
-      WHERE owner = 'agent' AND state = 'awaiting_details' AND (reminder_at <= ? OR handoff_at <= ?) LIMIT 40`, now, now);
+      WHERE owner = 'agent' AND state IN ('awaiting_details', 'awaiting_confirmation') AND (reminder_at <= ? OR handoff_at <= ?) LIMIT 40`, now, now);
   }
 
   metrics() {

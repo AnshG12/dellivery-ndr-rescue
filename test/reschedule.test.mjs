@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { geminiAgent } from '../src/agent.mjs';
 import { createApp } from '../src/server.mjs';
-import { readTurn, validDate } from '../src/schedule.mjs';
+import { readControl, readTurn, validDate } from '../src/schedule.mjs';
 import { TmsClient } from '../src/tms.mjs';
 import { ndrPoller } from '../src/worker.mjs';
 
@@ -68,9 +68,9 @@ function mockTms({ dropFirst = false, failAcknowledgments = 0, address = false, 
   return { fetchImpl, writes, effects, pinChecks };
 }
 
-async function listen(t, mock, overrides = {}, testClock = clock, agent, voiceFetchImpl) {
+async function listen(t, mock, overrides = {}, testClock = clock, agent, voiceFetchImpl, recognizeSpeech) {
   const { server, store, conversations } = createApp({
-    clock: testClock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0, agent, voiceFetchImpl,
+    clock: testClock, fetchImpl: mock.fetchImpl, retryDelay: 1, recoverInterval: 0, agent, voiceFetchImpl, recognizeSpeech,
     env: {
       ENABLE_EVAL_API: '1', DB_PATH: ':memory:', APP_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
       OPS_USERNAME: 'test-operator', OPS_PASSWORD: 'test-password', ...overrides
@@ -89,14 +89,14 @@ async function listen(t, mock, overrides = {}, testClock = clock, agent, voiceFe
     await close();
   };
   t.after(closeOnce);
-  const request = async (path, body, auth) => {
+  const request = async (path, body, auth, headers = {}) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-        ...(auth ? { authorization: auth } : {})
+        ...(body === undefined ? {} : { 'content-type': Buffer.isBuffer(body) ? 'application/octet-stream' : 'application/json' }),
+        ...(auth ? { authorization: auth } : {}), ...headers
       },
-      body: body === undefined ? undefined : JSON.stringify(body)
+      body: body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body)
     });
     return { status: response.status, data: await response.json() };
   };
@@ -104,6 +104,63 @@ async function listen(t, mock, overrides = {}, testClock = clock, agent, voiceFe
 }
 
 const open = request => request(startPath, { awb: fixture.awb, tms_api_key: fixture.apiKey });
+
+test('clear English and Hindi approval variants are controls', () => {
+  for (const text of ['Yes, please', 'हां', 'हाँ', 'हाँ।', 'हाँ जी']) assert.equal(readControl(text).kind, 'confirm');
+  assert.equal(readControl('Yes, but can I change it?').kind, 'unclear');
+});
+
+for (const demo of [
+  { name: 'reschedule', inputs: ['Tomorrow afternoon'], approval: 'Yes, please', action: 'reattempt', done: 'scheduled' },
+  { name: 'address', reason: 'ADDRESS_ISSUE', inputs: ['House 42 Sample Lane, near Test Library, PIN 999999', '400021'], approval: 'हाँ।', action: 'address', done: 'address_updated' },
+  { name: 'prepaid', reason: 'COD_NOT_READY', inputs: ['Send me a UPI link'], approval: 'हाँ जी', action: 'payment-mode', done: 'prepaid_pending' },
+  { name: 'return', reason: 'CUSTOMER_REFUSED', inputs: ['Please return the shipment'], approval: 'हां', action: 'rto', done: 'rto_confirmed' }
+]) {
+  for (const approve of [true, false]) {
+    test(`${demo.name} preserves exact transcripts and ${approve ? 'writes once after approval' : 'rejects stale approval'}`, async t => {
+      const mock = mockTms({ reason: demo.reason });
+      const { request, store } = await listen(t, mock);
+      const id = (await open(request)).data.conversation_id;
+      const path = `/api/chat/${store.case(id).chat_token}`;
+      const ops = `/api/ops/cases/${id}`;
+      const sent = [];
+      const turn = async text => {
+        const response = await request(path + '/messages', { text });
+        assert.equal(response.status, 200);
+        sent.push(text);
+        return response.data;
+      };
+      for (const text of demo.inputs) await turn(text);
+      const before = await turn('What happens next?');
+      assert.equal(before.state, 'awaiting_confirmation');
+      assert.equal(mock.writes.length, 0);
+      if (approve) {
+        assert.equal((await turn(demo.approval)).state, demo.done);
+        assert.equal((await turn('Yes')).state, demo.done);
+        assert.equal(mock.writes.length, 1);
+        assert.ok(mock.writes[0].path.endsWith('/' + demo.action));
+        if (demo.name === 'address') assert.deepEqual(mock.pinChecks, ['999999', '400021']);
+      } else {
+        const declined = await turn('No');
+        assert.equal(declined.state, 'awaiting_details');
+        assert.match(declined.messages.at(-1).text, /What would you like to do next/);
+        assert.equal((await turn('Yes')).state, 'awaiting_details');
+        assert.equal(mock.writes.length, 0);
+      }
+      assert.equal((await request(ops)).status, 401);
+      await request(ops + '/ownership', { owner: 'ops' }, opsAuth);
+      const literal = '  <b>Synthetic private message</b>  ';
+      await turn(literal);
+      const exact = entries => entries.filter(entry => entry.actor === 'customer').map(entry => entry.text);
+      assert.deepEqual(exact((await request(path)).data.messages), sent);
+      const refreshed = (await request(ops, undefined, opsAuth)).data;
+      assert.deepEqual(exact(refreshed.messages), sent);
+      assert.doesNotMatch(JSON.stringify(refreshed.timeline), /Synthetic private message|42 Sample Lane|999999/);
+      assert.doesNotMatch(JSON.stringify(store.all('SELECT * FROM private_messages')), /Synthetic private message|42 Sample Lane/);
+      assert.doesNotMatch(JSON.stringify(store.messages(id)), /Synthetic private message|42 Sample Lane/);
+    });
+  }
+}
 
 test('Gemini is the primary interpreter while explicit approval stays server-side', async t => {
   const mock = mockTms();
@@ -418,11 +475,12 @@ test('address eval rejects bad PINs, retains the other fields and updates once a
   assert.match(await turn('Yes'), /six-digit/);
   assert.deepEqual(mock.writes, []);
   const proposal = await turn('Sorry, it is 400021');
-  assert.match(proposal, /House 27, Private Test Lane, Test Park, Mumbai 400021/);
+  assert.match(proposal, /check the corrected address/);
+  assert.doesNotMatch(proposal, /Private Test Lane|400021/);
   const opsBefore = await request(`/api/ops/cases/${id}`, undefined, opsAuth);
   const token = opsBefore.data.chat_path.split('#')[1];
   const chat = await request(`/api/chat/${token}`);
-  assert.equal(chat.data.messages.at(-1).text, proposal);
+  assert.match(chat.data.messages.at(-1).text, /House 27, Private Test Lane, Test Park, Mumbai 400021/);
   assert.equal(mock.writes.length, 0);
   assert.match(await turn('Yes, correct'), /address has been updated/);
   assert.match(await turn('Yes'), /address has been updated/);
@@ -448,29 +506,30 @@ test('an unavailable PIN check invalidates the old confirmation and permits corr
   const id = (await open(request)).data.conversation_id;
   const path = `${startPath}/${id}/messages`;
   const turn = async text => (await request(path, { text })).data.messages[0].text;
-  assert.match(await turn('House 42 Test Lane, near Test Park, pincode 400021'), /400021/);
+  assert.match(await turn('House 42 Test Lane, near Test Park, pincode 400021'), /check the corrected address/);
   assert.match(await turn('Pincode 411021'), /couldn’t verify/);
   assert.match(await turn('Yes'), /six-digit/);
   assert.equal(mock.writes.length, 0);
-  assert.match(await turn('PIN 560038'), /560038/);
+  assert.match(await turn('PIN 560038'), /check the corrected address/);
   assert.match(await turn('Yes'), /address has been updated/);
   assert.equal(JSON.parse(mock.writes[0].payload).pincode, '560038');
 });
 
-test('opt-out suppresses later turns and unknown text is never stored verbatim', async t => {
+test('opt-out suppresses later turns and private text stays in the authorized conversation', async t => {
   const mock = mockTms();
   const { request } = await listen(t, mock);
   const id = (await open(request)).data.conversation_id;
   const turns = `${startPath}/${id}/messages`;
   const privateText = 'My contact number is 1234567890 and my address is 1 Sample Private Street';
-  await request(turns, { text: privateText });
+  assert.doesNotMatch(JSON.stringify((await request(turns, { text: privateText })).data), /1234567890|Sample Private Street/);
   const optedOut = await request(turns, { text: 'STOP' });
   assert.match(optedOut.data.messages[0].text, /opted out/);
   assert.deepEqual((await request(turns, { text: 'Tomorrow evening' })).data, { messages: [] });
   assert.equal(mock.writes.length, 1);
   assert.match(mock.writes[0].path, /opt-out$/);
   const detail = await request(`/api/ops/cases/${id}`, undefined, opsAuth);
-  assert.doesNotMatch(JSON.stringify(detail), /1234567890|Sample Private Street/);
+  assert.doesNotMatch(JSON.stringify(detail.data.timeline), /1234567890|Sample Private Street/);
+  assert.deepEqual(detail.data.messages.filter(entry => entry.actor === 'customer').map(entry => entry.text), [privateText, 'STOP']);
 });
 
 test('eval flag defaults to disabled and both routes return 404', async t => {
@@ -619,6 +678,77 @@ test('one unanswered chat reminder opens a browser call that survives restart an
     ['Reminder sent', 'Voice call offered', 'Voice call answered', 'Voice call completed']);
   assert.equal(mock.writes.length, 1);
 });
+
+async function voiceScenario(t, utterances) {
+  const mock = mockTms();
+  let now = clock().getTime();
+  const { request, store, conversations } = await listen(t, mock, {
+    ENABLE_WEB_VOICE: '1', REMINDER_MINUTES: '1', HANDOFF_MINUTES: '1'
+  }, () => new Date(now), async () => assert.fail('Voice turns must stay out of Gemini'), undefined, async () => utterances.shift() ?? '');
+  const id = (await open(request)).data.conversation_id;
+  const path = `/api/chat/${store.case(id).chat_token}`;
+  for (let i = 0; i < 2; i++) {
+    now += 60_000;
+    await conversations.processReminders();
+  }
+  const call = await request(path + '/voice', { action: 'answer' });
+  assert.equal(call.data.voice_call.two_way, true);
+  const heard = turn => request(path + '/voice', { action: 'heard', turn });
+  const voice = turn => request(path + '/voice/turn', Buffer.alloc(3200), undefined, { 'x-voice-turn': String(turn) });
+  await heard(0);
+  const proposal = await voice(0);
+  assert.equal(proposal.data.state, 'awaiting_confirmation');
+  assert.match(proposal.data.voice_call.text, /Tuesday, 22 December in the afternoon.*India Standard Time/);
+  return { mock, request, store, path, id, heard, voice };
+}
+
+test('spoken correction needs its own readback and confirmation writes once', async t => {
+  const { mock, store, id, heard, voice } = await voiceScenario(t, ['tomorrow afternoon', 'evening instead', 'yes please']);
+  assert.equal((await voice(1)).status, 409);
+  await heard(1);
+  const correction = await voice(1);
+  assert.match(correction.data.voice_call.text, /Tuesday, 22 December in the evening.*India Standard Time/);
+  assert.equal((await heard(1)).status, 409);
+  assert.equal((await voice(1)).status, 409);
+  assert.equal((await voice(2)).status, 409);
+  assert.equal(mock.writes.length, 0);
+  await heard(2);
+  const booked = await voice(2);
+  assert.equal(booked.data.state, 'scheduled');
+  assert.match(booked.data.spoken, /evening.*India Standard Time/);
+  assert.equal((await voice(2)).status, 409);
+  assert.equal(mock.writes.length, 1);
+  assert.match(JSON.parse(mock.writes[0].payload).note, /voice call/);
+  assert.deepEqual(store.timeline(id).filter(event => event.event === 'Re-attempt scheduled').length, 1);
+});
+
+for (const outcome of ['hangup', 'silence', 'ambiguous', 'STOP', 'takeover']) {
+  test(`voice ${outcome} cannot confirm a pending delivery slot`, async t => {
+    const next = outcome === 'ambiguous' ? 'tomorrow afternoon or evening' : outcome === 'STOP' ? 'stop' : '';
+    const { mock, request, path, id, heard, voice } = await voiceScenario(t, ['tomorrow afternoon', next, 'yes']);
+    await heard(1);
+    if (outcome === 'hangup') {
+      assert.equal((await request(path + '/voice', { action: 'hangup' })).data.state, 'awaiting_details');
+      assert.equal((await voice(1)).status, 409);
+      assert.equal((await request(path + '/messages', { text: 'Yes' })).data.state, 'awaiting_details');
+    } else if (outcome === 'takeover') {
+      await request(`/api/ops/cases/${id}/ownership`, { owner: 'ops' }, opsAuth);
+      assert.equal((await voice(1)).status, 409);
+    } else {
+      const after = await voice(1);
+      if (outcome === 'STOP') {
+        assert.equal(after.data.state, 'opted_out');
+        assert.equal(mock.writes.length, 1);
+        assert.match(mock.writes[0].path, /\/opt-out$/);
+      } else {
+        assert.equal(after.data.state, 'awaiting_details');
+        await heard(2);
+        assert.equal((await voice(2)).data.state, 'awaiting_details');
+      }
+    }
+    assert.equal(mock.writes.filter(write => write.path.endsWith('/reattempt')).length, 0);
+  });
+}
 
 for (const scenario of ['chat reply', 'STOP', 'operator takeover', 'no answer', 'decline']) {
   test(`web voice sends no additional call after ${scenario}`, async t => {
@@ -808,7 +938,7 @@ test('a rejected address write allows a corrected PIN and a fresh confirmation',
   await turn('House 27, Private Test Lane, Near Test Park, PIN 400021');
   assert.match(await turn('Yes'), /could not save/);
   assert.equal(mock.effects.size, 0);
-  assert.match(await turn('560038'), /House 27, Private Test Lane, Test Park, Mumbai 560038/);
+  assert.match(await turn('560038'), /check the corrected address/);
   assert.equal(mock.effects.size, 0);
   assert.match(await turn('Yes'), /address has been updated/);
   assert.equal(mock.effects.size, 1);

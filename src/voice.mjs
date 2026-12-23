@@ -61,12 +61,15 @@ export function twilioDemo(env, fetchImpl = globalThis.fetch) {
 const second = 1000;
 const minute = 60 * second;
 const customerStates = new Set(['ringing', 'answered']);
+const rescheduleReasons = new Set(['CUSTOMER_NOT_REACHABLE', 'FUTURE_DELIVERY_REQUESTED']);
+export const saySlot = 'Tell me a delivery day and time, for example, tomorrow afternoon.';
 
 export class VoiceFollowUp {
-  constructor(store, { enabled = false, phone = null, ringSeconds = 120 } = {}) {
+  constructor(store, { enabled = false, phone = null, recognize = null, ringSeconds = 120 } = {}) {
     this.store = store;
     this.enabled = enabled;
     this.phone = phone;
+    this.recognize = recognize;
     this.ringMs = ringSeconds * second;
   }
 
@@ -166,21 +169,50 @@ export class VoiceFollowUp {
   }
 
   view(item, now) {
-    if (item.owner !== 'agent' || item.state !== 'awaiting_details' || this.store.suppressed(item.contact_key)) return null;
+    if (item.owner !== 'agent' || this.store.suppressed(item.contact_key)) return null;
     const call = this.store.voiceCall(item.id);
     if (call?.mode !== 'web' || !customerStates.has(call.state) || now >= call.expires_at) return null;
+    const session = this.store.voiceSession(item.id);
+    if (item.state !== 'awaiting_details' && !(session && item.state === 'awaiting_confirmation')) return null;
+    if (session && call.state === 'answered') return {
+      state: call.state, two_way: true, text: session.prompt, locale: 'en-IN', turn: session.turn,
+      heard: Boolean(session.heard), sample_allowed: Boolean(call.demo)
+    };
     return { state: call.state, ...(call.state === 'answered' ? voiceMessage(item.language) : {}) };
   }
 
-  respond(item, action, now) {
+  advance(item, prompt) {
+    const reviewed = item.state === 'awaiting_confirmation' && item.pending_action === 'reattempt';
+    this.store.run('UPDATE voice_sessions SET turn = turn + 1, heard = 0, prompt = ?, proposed_date = ?, proposed_slot = ? WHERE case_id = ?',
+      prompt, reviewed ? item.proposed_date : null, reviewed ? item.proposed_slot : null, item.id);
+  }
+
+  finish(id, detail) {
+    this.store.transaction(() => {
+      this.#deadline(id, null);
+      this.#transition(id, 'completed', 'Voice call completed', detail);
+    });
+  }
+
+  respond(item, action, now, turn) {
     const call = this.view(item, now);
-    if (!call || (action === 'complete' ? call.state !== 'answered' : call.state !== 'ringing')) return false;
+    if (!call) return false;
+    if (action === 'heard') {
+      if (!call.two_way || turn !== call.turn) return false;
+      this.store.run('UPDATE voice_sessions SET heard = 1 WHERE case_id = ?', item.id);
+      return true;
+    }
+    if (action === 'complete' ? call.state !== 'answered' || call.two_way : call.state !== 'ringing') return false;
     this.store.transaction(() => {
       if (action === 'answer') {
         const expiry = now + 5 * minute;
         this.store.run('UPDATE voice_calls SET expires_at = ? WHERE case_id = ?', expiry, item.id);
         this.#deadline(item.id, expiry);
         this.#transition(item.id, 'answered', 'Voice call answered', 'Customer accepted the browser call.');
+        if (this.recognize && item.language === 'en' && rescheduleReasons.has(item.reason)) {
+          this.store.run('INSERT INTO voice_sessions(case_id, prompt) VALUES (?, ?)', item.id,
+            `Hello, this is Dellivery. I can help schedule another delivery. ${saySlot} You can say stop at any time.`);
+        }
       } else if (action === 'decline') {
         this.#transition(item.id, 'declined', 'Voice call declined', 'Customer declined the browser call.');
         this.#deadline(item.id, now);

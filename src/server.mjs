@@ -7,6 +7,7 @@ import { AppError, brandPolicies, Conversations } from './conversations.mjs';
 import { Store } from './store.mjs';
 import { TmsClient, TmsError } from './tms.mjs';
 import { twilioDemo, VoiceFollowUp } from './voice.mjs';
+import { localSpeechRecognizer } from './speech.mjs';
 import { ndrPoller } from './worker.mjs';
 
 const clientFiles = new Map([
@@ -14,6 +15,7 @@ const clientFiles = new Map([
   ['/chat', ['index.html', 'text/html']],
   ['/ops', ['index.html', 'text/html']],
   ['/app.mjs', ['app.mjs', 'text/javascript']],
+  ['/voice-audio.mjs', ['voice-audio.mjs', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']]
 ]);
 const asset = name => readFileSync(new URL(`../public/${name}`, import.meta.url));
@@ -40,6 +42,11 @@ function field(body, name, max) {
   return body[name].trim();
 }
 
+function customerText(body) {
+  field(body, 'text', 1200);
+  return body.text;
+}
+
 async function readJson(request) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) {
     throw new AppError(415, 'Use application/json.');
@@ -60,6 +67,19 @@ async function readJson(request) {
   }
 }
 
+async function readVoiceAudio(request) {
+  if (request.headers['content-type'] !== 'application/octet-stream') throw new AppError(415, 'Send PCM audio.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 192_000) throw new AppError(413, 'Voice clips can be up to six seconds.');
+    chunks.push(chunk);
+  }
+  if (size % 2) throw new AppError(400, 'Audio must contain complete PCM samples.');
+  return Buffer.concat(chunks);
+}
+
 function checkAwb(body) {
   const awb = field(body, 'awb', 100);
   if (!/^[a-z0-9_-]+$/i.test(awb)) throw new AppError(400, 'Provide a valid awb.');
@@ -75,13 +95,14 @@ function positive(value, fallback, name) {
 
 export function createApp({
   env = process.env, fetchImpl, voiceFetchImpl, clock = () => new Date(), retryDelay, recoverInterval = 5000, tmsTiming,
-  agent = env.GEMINI_API_KEY ? geminiAgent({ key: env.GEMINI_API_KEY, model: env.GEMINI_MODEL }) : undefined
+  agent = env.GEMINI_API_KEY ? geminiAgent({ key: env.GEMINI_API_KEY, model: env.GEMINI_MODEL }) : undefined,
+  recognizeSpeech = localSpeechRecognizer(env.VOICE_ASR_PYTHON)
 } = {}) {
   const revision = buildRevision();
   const store = new Store(env.DB_PATH || 'data/rescue.sqlite', env.APP_ENCRYPTION_KEY || '');
   const tms = new TmsClient(env.TMS_BASE_URL || 'https://d2fx6o52qv8n2b.cloudfront.net', { fetchImpl, retryDelay, ...tmsTiming });
   const phone = twilioDemo(env, voiceFetchImpl);
-  const voice = new VoiceFollowUp(store, { enabled: env.ENABLE_WEB_VOICE === '1', phone,
+  const voice = new VoiceFollowUp(store, { enabled: env.ENABLE_WEB_VOICE === '1', phone, recognize: recognizeSpeech,
     ringSeconds: positive(env.VOICE_RING_SECONDS, 120, 'VOICE_RING_SECONDS') });
   const conversations = new Conversations(store, tms, {
     clock, policies: brandPolicies(env.BRAND_POLICIES), agent, voice,
@@ -110,7 +131,7 @@ export function createApp({
       state: store.suppressed(item.contact_key) ? 'opted_out' : item.state,
       owner: item.owner, language: item.language, delivery_status: item.delivery_status,
       proposed_date: item.proposed_date, proposed_slot: item.proposed_slot,
-      chat_path: `/chat#${item.chat_token}`, timeline: store.timeline(item.id), messages: store.operatorMessages(item.id)
+      chat_path: `/chat#${item.chat_token}`, timeline: store.timeline(item.id), messages: store.conversationMessages(item.id)
     };
   }
 
@@ -138,26 +159,33 @@ export function createApp({
         const incoming = /^\/api\/eval\/conversations\/([a-f0-9-]{36})\/messages$/.exec(path);
         if (method === 'POST' && incoming) {
           const body = await readJson(request);
-          const messages = await conversations.receive(incoming[1], field(body, 'text', 1200));
+          const messages = await conversations.receive(incoming[1], customerText(body));
           return reply(response, 200, { messages });
         }
         throw new AppError(404, 'Route not found.');
       }
 
-      const chat = /^\/api\/chat\/([A-Za-z0-9_-]{32})(\/(?:messages|voice))?$/.exec(path);
+      const chat = /^\/api\/chat\/([A-Za-z0-9_-]{32})(\/(?:messages|voice(?:\/turn)?))?$/.exec(path);
       if (chat) {
         const item = store.byChatToken(chat[1]);
         if (!item) throw new AppError(404, 'Conversation not found.');
         if (method === 'GET' && !chat[2]) return reply(response, 200, conversations.chat(item));
         if (method === 'POST' && chat[2] === '/voice') {
-          const { action } = await readJson(request);
-          if (!['answer', 'decline', 'complete'].includes(action)) throw new AppError(400, 'Choose a supported voice action.');
-          return reply(response, 200, await conversations.voiceReply(item.id, action));
+          const { action, turn } = await readJson(request);
+          if (!['answer', 'decline', 'complete', 'heard', 'hangup'].includes(action)) throw new AppError(400, 'Choose a supported voice action.');
+          return reply(response, 200, await conversations.voiceReply(item.id, action, turn));
+        }
+        if (method === 'POST' && chat[2] === '/voice/turn') {
+          const turnHeader = request.headers['x-voice-turn'];
+          if (!/^\d{1,2}$/.test(turnHeader ?? '')) throw new AppError(400, 'Provide the current voice turn.');
+          const data = await conversations.voiceTurn(item.id, Number(turnHeader), await readVoiceAudio(request), () => !response.destroyed);
+          if (!response.destroyed) return reply(response, 200, data);
+          return;
         }
         if (method === 'POST' && chat[2] === '/messages') {
           const body = await readJson(request);
           try {
-            await conversations.receive(item.id, field(body, 'text', 1200));
+            await conversations.receive(item.id, customerText(body));
           } catch (error) {
             if (!(error instanceof TmsError && error.retryable)) throw error;
             return reply(response, 202, conversations.chat(store.case(item.id)));

@@ -44,10 +44,11 @@ export function readControl(raw) {
   if (requestsOptOut(text)) {
     return { kind: 'stop' };
   }
-  if (/^(?:yes(?:,? (?:please|correct|that(?:'s| is) correct|book it|confirm))?|correct|confirm(?:ed| it| booking| address)?|book it|go ahead|ok(?:ay)?|sure|haan(?:,? (?:sahi hai|bilkul))?|theek hai|(?:जी\s+)?हाँ(?:,? सही है)?|ठीक है|ஆம்(?:,? சரி)?|சரி)[.!।\s]*$/u.test(text)) {
+  if (/^(?:yes(?:,?\s+(?:please|correct|that(?:'s| is) correct|book it|confirm))?|correct|confirm(?:ed| it| booking| address)?|book it|go ahead|ok(?:ay)?|sure|haan(?:,?\s+(?:sahi hai|bilkul))?|theek hai|(?:जी\s+)?हा[ँं](?:,?\s+(?:जी|सही है))?|ठीक है|ஆம்(?:,? சரி)?|சரி)[.!।\s]*$/u.test(text)) {
     return { kind: 'confirm' };
   }
-  if (/^(?:no|no thanks|change(?: it| slot| address)?|edit address|different slot|not correct|cancel (?:this|the) proposal)[.!\s]*$/.test(text)) {
+  if (/^(?:no(?:,?\s+thanks)?|nahi|नहीं|இல்லை)[.!।\s]*$/u.test(text)) return { kind: 'decline' };
+  if (/^(?:change(?: it| slot| address| selection)?|edit address|different slot|not correct|cancel (?:this|the) proposal)[.!\s]*$/.test(text)) {
     return { kind: 'change' };
   }
   return { kind: 'unclear' };

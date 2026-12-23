@@ -4,6 +4,7 @@ import { readFallback } from './fallback.mjs';
 import { isDirectedAbuse, readIntent } from './intent.mjs';
 import { availableDates, readControl, readTurn, slotLabel, todayInIndia, validDate } from './schedule.mjs';
 import { TmsError } from './tms.mjs';
+import { saySlot } from './voice.mjs';
 
 export class AppError extends Error {
   constructor(status, message) {
@@ -30,6 +31,9 @@ const agentIntents = {
   prepaid: 'prepaid', rto: 'rto', disputed: 'disputed', declined: 'declined', ambiguous: 'ambiguous',
   question: 'question', off_topic: 'redirect', concession: 'noPromise', abuse: 'close'
 };
+const pendingQuestion = /^(?:what\b(?!\s+about\b)|how\b|why\b|when\b|where\b|will\b|does\b|is\b|do i\b|क्या होगा|कैसे|कब|कहाँ|kya hoga\b|kaise\b|kab\b|என்ன ஆகும்|எப்படி|எப்போது)/iu;
+const possibleRevision = /\b(?:instead|rather|different|change|reschedule|earlier|later)\b|बदल|इसके बजाय|வேறு|மாற்ற/u;
+const backgroundOnly = /^i (?:was not|wasn['’]t) home[.!\s]*$/i;
 
 export function brandPolicies(raw) {
   const rules = JSON.parse(raw || '{}');
@@ -161,13 +165,13 @@ export class Conversations {
     return {
       conversation_id: item.id,
       messages: item.state === 'opted_out' || this.store.suppressed(item.contact_key) ? []
-        : this.#customerMessages(item).filter(entry => entry.actor === 'agent').map(({ text }) => ({ text }))
+        : this.store.messages(item.id).filter(entry => entry.actor === 'agent').map(({ text }) => ({ text }))
     };
   }
 
   #respond(id, customerSummary, response, state, date = null, slot = null) {
     return this.store.transaction(() => {
-      this.store.message(id, 'customer', customerSummary);
+      this.store.event(id, 'Customer intent', customerSummary);
       this.store.run('UPDATE cases SET state = ?, proposed_date = ?, proposed_slot = ? WHERE id = ?', state, date, slot, id);
       this.store.run('UPDATE case_controls SET pending_action = ?, rto_reason = NULL WHERE case_id = ?',
         state === 'awaiting_confirmation' && date && slot ? 'reattempt' : null, id);
@@ -181,11 +185,11 @@ export class Conversations {
       if (this.store.suppressed(this.store.case(id).contact_key)) return [];
       this.store.saveAddressDraft(id, draft);
       if (event) this.store.event(id, event, 'Delivery pincode requires correction.');
-      this.store.message(id, 'customer', customerSummary);
-      this.store.run('UPDATE cases SET state = ? WHERE id = ?', state, id);
+      this.store.event(id, 'Customer intent', customerSummary);
+      this.store.run('UPDATE cases SET state = ?, proposed_date = NULL, proposed_slot = NULL WHERE id = ?', state, id);
       this.store.run('UPDATE case_controls SET pending_action = NULL WHERE case_id = ?', id);
       this.store.message(id, 'agent', response);
-      return asReplies(state === 'awaiting_confirmation' ? addressReview(draft) : response);
+      return asReplies(response);
     });
   }
 
@@ -201,7 +205,6 @@ export class Conversations {
       }
       const operation = this.store.transaction(() => {
         this.store.saveAddressDraft(id, draft);
-        this.store.message(id, 'customer', 'Confirmed the corrected delivery address.');
         this.store.event(id, 'Address confirmed', 'Customer approved the reviewed details.');
         this.store.run("UPDATE cases SET state = 'write_pending' WHERE id = ?", id);
         this.store.run("UPDATE case_controls SET pending_action = 'address' WHERE case_id = ?", id);
@@ -215,8 +218,7 @@ export class Conversations {
 
     const { fields, pinProvided, pinConflict, pin } = readAddress(text, draft);
     if (!pinProvided && Object.keys(fields).length === 0) {
-      const prompt = item.state === 'awaiting_confirmation' ? copy.review : copy[nextAddressField(draft)] ?? copy.edit;
-      return this.#addressResponse(id, 'Asked about the address correction.', prompt, draft, item.state);
+      return this.#addressResponse(id, 'Asked about the address correction.', copy[nextAddressField(draft)] ?? copy.edit, draft);
     }
     Object.assign(draft, fields);
     const summary = 'Provided delivery address details.';
@@ -333,7 +335,6 @@ export class Conversations {
 
   #stop(item) {
     return this.store.transaction(() => {
-      this.store.message(item.id, 'customer', 'STOP');
       this.store.run("UPDATE cases SET state = 'opted_out' WHERE id = ?", item.id);
       if (item.contact_key) this.store.run('INSERT OR IGNORE INTO suppressions VALUES (?)', item.contact_key);
       if (item.reason === addressReason) this.store.clearAddressDraft(item.id);
@@ -362,7 +363,7 @@ export class Conversations {
     const rtoReason = intent === 'disputed' ? 'customer_disputed_order' : 'customer_refused';
     const response = action === 'rto' ? copy.rto : copy.prepaid;
     return this.store.transaction(() => {
-      this.store.message(item.id, 'customer', action === 'rto' ? 'Requested a return to sender.' : 'Requested an online payment option.');
+      this.store.event(item.id, 'Customer intent', action === 'rto' ? 'Requested a return to sender.' : 'Requested an online payment option.');
       this.store.run("UPDATE cases SET state = 'awaiting_confirmation', proposed_date = NULL, proposed_slot = NULL WHERE id = ?", item.id);
       this.store.run('UPDATE case_controls SET pending_action = ?, rto_reason = ? WHERE case_id = ?', action, action === 'rto' ? rtoReason : null, item.id);
       this.store.message(item.id, 'agent', response);
@@ -374,7 +375,6 @@ export class Conversations {
     const action = item.pending_action;
     const rto = action === 'rto';
     const operation = this.store.transaction(() => {
-      this.store.message(item.id, 'customer', rto ? 'Confirmed the return.' : 'Confirmed the prepaid switch.');
       this.store.event(item.id, rto ? 'Return requested' : 'Prepaid switch confirmed', 'Customer approved the proposed action.');
       this.store.run("UPDATE cases SET state = 'write_pending' WHERE id = ?", item.id);
       return this.store.newOperation(item.id, action, rto ? { reason: item.rto_reason } : { mode: 'prepaid' });
@@ -382,175 +382,256 @@ export class Conversations {
     return this.#execute(operation);
   }
 
+  #explainProposal(item) {
+    const copy = dialogue(item.language);
+    const reply = item.pending_action === 'rto' ? `${copy.rtoClarify} ${copy.rto}`
+      : item.pending_action === 'payment-mode' ? `${copy.prepaidClarify} ${copy.prepaid}`
+        : item.pending_action === 'reattempt' && item.proposed_date && item.proposed_slot
+          ? copy.proposeSlot(slotLabel(item.proposed_date, item.proposed_slot, item.language))
+          : addressCopy(item.language).review;
+    this.store.message(item.id, 'agent', reply);
+    return asReplies(reply);
+  }
+
   async receive(id, text) {
+    return this.#caseSerial(id, () => this.#receiveTurn(id, text));
+  }
+
+  async #receiveTurn(id, text, { byVoice = false } = {}) {
+    let item = this.store.case(id);
+    if (!item) throw new AppError(404, 'Conversation not found.');
+    const now = this.clock();
+    let turn = this.agent && !byVoice ? readControl(text) : readTurn(text, now);
+    if (item.state === 'opted_out' || this.store.suppressed(item.contact_key)) {
+      const pending = this.store.pending(id, 'opt-out');
+      if (pending && turn.kind === 'stop') await this.#execute(pending);
+      return [];
+    }
+    if (!byVoice && this.store.voiceCall(id)?.state === 'answered' && this.store.voiceSession(id)) {
+      this.#revokeVoiceProposal(id);
+      item = this.store.case(id);
+    }
+    item.language = this.#language(item.brand, addressLanguage(text, item.language));
+    this.store.transaction(() => {
+      this.store.customerTurn(id, text);
+      this.store.run('UPDATE case_controls SET language = ?, reminder_at = NULL, handoff_at = ? WHERE case_id = ?',
+        item.language, byVoice ? item.handoff_at : null, id);
+    });
+    if (turn.kind === 'stop') {
+      const operation = this.#stop(item);
+      await this.voice?.cancel(id);
+      await this.#execute(operation);
+      return asReplies(dialogue(item.language).optedOut);
+    }
+    if (!byVoice) await this.voice?.cancel(id);
+    if (item.owner === 'ops') return [];
+    if (closed.has(item.state)) {
+      const last = this.store.messages(id).findLast(entry => entry.actor === 'agent');
+      return turn.kind === 'confirm' && last && item.state !== 'closed' ? asReplies(last.text) : [];
+    }
+    if (item.state === 'write_pending') {
+      const pending = this.store.pending(id, item.pending_action ?? (item.reason === addressReason ? 'address' : 'reattempt'));
+      if (pending) return this.#execute(pending);
+      throw new AppError(409, 'This request requires review in the ops timeline.');
+    }
+
+    if (isDirectedAbuse(text)) {
+      return this.#respond(id, 'Sent an abusive message.', dialogue(item.language).close, 'closed');
+    }
+
+    if (turn.kind === 'decline') {
+      if (item.reason === addressReason) {
+        const draft = this.store.addressDraft(id);
+        this.store.saveAddressDraft(id, { city: draft?.city ?? '', language: item.language });
+      }
+      return this.#respond(id, 'Declined the proposed action.', dialogue(item.language).nextAction, 'awaiting_details');
+    }
+    if (turn.kind === 'confirm' && item.state !== 'awaiting_confirmation') {
+      if (item.reason === addressReason && this.#policy(item.brand).actions.includes('address')) return this.#receiveAddress(item, '', 'confirm');
+      return this.#respond(id, 'Approval received without a proposal.', dialogue(item.language).nextAction, 'awaiting_details');
+    }
+    if (item.state === 'awaiting_confirmation' && turn.kind !== 'confirm' &&
+      ((pendingQuestion.test(text.trim()) && !possibleRevision.test(text.toLowerCase())) || backgroundOnly.test(text.trim()))) {
+      return this.#explainProposal(item);
+    }
+
+    let detected;
+    let decision;
+    const addressFlow = item.reason === addressReason && (!item.pending_action || item.pending_action === 'address');
+    if (this.agent && !byVoice && turn.kind === 'unclear') {
+      const draft = addressFlow ? this.store.addressDraft(id) : null;
+      const parsed = draft ? readAddress(text, draft) : null;
+      const addressFields = parsed ? Object.keys(parsed.fields) : [];
+      if (parsed?.pinProvided) addressFields.push('pincode');
+      const result = await this.agent({ text, addressFields, language: item.language, reason: item.reason,
+        expectedAddressField: draft ? nextAddressField(draft) : undefined,
+        pendingAction: item.pending_action ?? (draft && item.state === 'awaiting_confirmation' ? 'address' : null),
+        proposedDate: item.proposed_date, proposedSlot: item.proposed_slot,
+        today: todayInIndia(now) });
+      if (this.store.suppressed(item.contact_key)) return [];
+      if (result) {
+        decision = result.decision;
+        item.language = this.#language(item.brand, result.language);
+        this.store.run('UPDATE case_controls SET language = ? WHERE case_id = ?', item.language, id);
+        this.store.event(id, 'Gemini interpreted message', decision);
+        if (decision === 'opt_out') {
+          const copy = dialogue(item.language);
+          if (readIntent(text) === 'close') return this.#respond(id, 'Sent an abusive message.', copy.close, 'closed');
+          return this.#respond(id, 'Asked about messaging preferences.', copy.confirmOptOut, 'awaiting_details');
+        }
+        if (decision === 'human') return this.#handoff(item, dialogue(item.language).handoff);
+        detected = agentIntents[decision];
+        if (decision === 'delivery') turn = { kind: 'slot', date: result.date, slot: result.slot };
+      } else {
+        const fallback = readFallback(text, now, parsed);
+        // Revoke any approval target before processing the replacement turn.
+        // Even a known fallback intent needs a freshly presented proposal.
+        if (item.state === 'awaiting_confirmation') {
+          this.store.transaction(() => {
+            this.store.run("UPDATE cases SET state = 'awaiting_details', proposed_date = NULL, proposed_slot = NULL WHERE id = ?", id);
+            this.store.run('UPDATE case_controls SET pending_action = NULL, rto_reason = NULL WHERE case_id = ?', id);
+          });
+          Object.assign(item, { state: 'awaiting_details', pending_action: null, proposed_date: null, proposed_slot: null });
+        }
+        this.store.event(id, 'Local fallback', fallback ? 'Interpreted delivery request.' : 'Asked for clarification.');
+        if (!fallback) {
+          const copy = dialogue(item.language);
+          const prompt = addressFlow ? addressCopy(item.language)[nextAddressField(draft) ?? 'edit']
+            : item.reason === 'COD_NOT_READY' ? copy.cash : item.reason === 'CUSTOMER_REFUSED' ? copy.refusal : copy.chooseSlot;
+          return this.#respond(id, 'Sent a delivery message.', prompt, 'awaiting_details');
+        }
+        detected = fallback.intent;
+        turn = fallback.turn ?? turn;
+        if (fallback.address) decision = 'address';
+      }
+    } else if (!this.agent && !byVoice) {
+      detected = readIntent(text);
+    }
+
+    const copy = dialogue(item.language);
+    const intent = detected === 'declined' && turn.kind === 'slot' ? null : detected;
+    if (intent === 'close') return this.#respond(id, 'Sent an abusive message.', copy.close, 'closed');
+    if (intent === 'noPromise') return this.#respond(id, 'Asked for a concession.', copy.noPromise, 'awaiting_details');
+    if (intent === 'redirect') return this.#respond(id, 'Asked about an unrelated topic.', copy.redirect, 'awaiting_details');
+    const disposition = ['prepaid', 'rto', 'disputed'].includes(intent);
+    if (intent === 'ambiguous' || (disposition && turn.kind === 'slot' && turn.date && turn.slot)) {
+      return this.#respond(id, 'Asked about more than one delivery action.', copy.clarifyAction, 'awaiting_details');
+    }
+    if (intent === 'declined') return this.#respond(id, 'Declined the proposed action.', copy.clarifyAction, 'awaiting_details');
+    if (intent === 'question' && item.state === 'awaiting_confirmation') return this.#explainProposal(item);
+    if (item.pending_action === 'payment-mode' || item.pending_action === 'rto') {
+      if (turn.kind === 'confirm' && item.state === 'awaiting_confirmation') return this.#confirmDisposition(item);
+      if (turn.kind === 'unclear' && !intent) return this.#respond(id, 'Unclear response to the proposal.', copy.nextAction, 'awaiting_details');
+    }
+    if (disposition) return this.#offerDisposition(item, intent);
+    if (intent === 'question') return this.#respond(id, 'Asked about a delivery action.', copy.clarifyAction, 'awaiting_details');
+    if (addressFlow && (!this.agent || turn.kind !== 'slot')) {
+      if (!this.#policy(item.brand).actions.includes('address')) return this.#handoff(item, copy.handoff);
+      return this.#receiveAddress(item, !this.agent || decision === 'address' ? text : '', turn.kind);
+    }
+
+    if (turn.kind === 'clarify_slot') {
+      const prompt = turn.date ? copy.chooseTime : turn.slot ? copy.chooseDay : copy.chooseSlot;
+      return this.#respond(id, 'Asked about an unclear delivery slot.', prompt, 'awaiting_details', turn.date, turn.slot);
+    }
+    if (turn.kind === 'slot' && !this.#policy(item.brand).actions.includes('reattempt')) return this.#handoff(item, copy.handoff);
+
+    if (turn.kind === 'confirm' && item.state === 'awaiting_confirmation') {
+      if (!validDate(item.proposed_date, this.clock())) {
+        return this.#respond(id, 'Confirmed the proposed slot.',
+          `${copy.expiredDay} ${copy.chooseSlot}`, 'awaiting_details');
+      }
+      const operation = this.store.transaction(() => {
+        this.store.event(id, 'Slot confirmed', slotLabel(item.proposed_date, item.proposed_slot) + (byVoice ? ' · voice' : ''));
+        this.store.run("UPDATE cases SET state = 'write_pending' WHERE id = ?", id);
+        this.store.run("UPDATE case_controls SET pending_action = 'reattempt' WHERE case_id = ?", id);
+        return this.store.newOperation(id, 'reattempt', {
+          date: item.proposed_date, slot: item.proposed_slot,
+          note: byVoice ? 'Confirmed by customer on Dellivery voice call' : 'Confirmed by customer in Dellivery chat'
+        });
+      });
+      return this.#execute(operation);
+    }
+    if (turn.kind === 'change') {
+      return this.#respond(id, 'Asked to change the proposed action.', copy.nextAction, 'awaiting_details');
+    }
+    if (turn.kind === 'slot') {
+      const date = turn.date ?? item.proposed_date;
+      const slot = turn.slot ?? item.proposed_slot;
+      if (!date && !slot) return this.#respond(id, 'Requested another delivery.', copy.chooseSlot, 'awaiting_details');
+      if (date && !validDate(date, this.clock())) {
+        return this.#respond(id, 'Requested an unavailable day.',
+          copy.invalidDay,
+          'awaiting_details', null, slot);
+      }
+      if (date && slot) {
+        const summary = slotLabel(date, slot);
+        return this.#respond(id, `Requested ${summary}.`,
+          copy.proposeSlot(slotLabel(date, slot, item.language)),
+          'awaiting_confirmation', date, slot);
+      }
+      const response = date ? copy.chooseTime : copy.chooseDay;
+      return this.#respond(id, date ? 'Selected a delivery day.' : `Selected the ${slot} slot.`,
+        response, 'awaiting_details', date, slot);
+    }
+
+    const response = item.reason === 'COD_NOT_READY' ? copy.cash
+      : item.reason === 'CUSTOMER_REFUSED' ? copy.clarifyAction : item.proposed_date ? copy.chooseTime : item.proposed_slot ? copy.chooseDay : copy.chooseSlot;
+    return this.#respond(id, 'Asked about the delivery.', response,
+      'awaiting_details', item.state === 'awaiting_details' ? item.proposed_date : null, item.state === 'awaiting_details' ? item.proposed_slot : null);
+  }
+
+  #revokeVoiceProposal(id) {
+    this.store.transaction(() => {
+      this.store.run("UPDATE cases SET state = 'awaiting_details', proposed_date = NULL, proposed_slot = NULL WHERE id = ? AND state IN ('awaiting_details', 'awaiting_confirmation')", id);
+      this.store.run("UPDATE case_controls SET pending_action = NULL WHERE case_id = ? AND pending_action = 'reattempt' AND EXISTS (SELECT 1 FROM cases WHERE id = ? AND state = 'awaiting_details')", id, id);
+    });
+  }
+
+  voiceTurn(id, turn, audio, connected = () => true) {
     return this.#caseSerial(id, async () => {
       const item = this.store.case(id);
-      if (!item) throw new AppError(404, 'Conversation not found.');
-      const now = this.clock();
-      let turn = this.agent ? readControl(text) : readTurn(text, now);
-      if (item.state === 'opted_out' || this.store.suppressed(item.contact_key)) {
-        const pending = this.store.pending(id, 'opt-out');
-        if (pending && turn.kind === 'stop') await this.#execute(pending);
-        return [];
+      const call = this.voice?.view(item, this.clock().getTime());
+      if (!call?.two_way || !call.heard || call.turn !== turn || turn >= 12 || !this.voice.recognize) {
+        throw new AppError(409, 'This voice turn is no longer available.');
       }
-      item.language = this.#language(item.brand, addressLanguage(text, item.language));
-      this.store.run('UPDATE case_controls SET language = ?, reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', item.language, id);
-      if (turn.kind === 'stop') {
-        const operation = this.#stop(item);
-        await this.voice?.cancel(id);
-        await this.#execute(operation);
-        return asReplies(dialogue(item.language).optedOut);
+      const reviewed = this.store.voiceSession(id);
+      this.store.run('UPDATE voice_sessions SET heard = 0 WHERE case_id = ?', id);
+      const text = await this.voice.recognize(audio).catch(() => '');
+      if (!connected() || !this.voice.view(item, this.clock().getTime())?.two_way) {
+        this.#revokeVoiceProposal(id);
+        this.voice.finish(id, 'The browser call ended before approval.');
+        return this.chat(this.store.case(id));
       }
-      await this.voice?.cancel(id);
-      if (item.owner === 'ops') {
-        this.store.transaction(() => this.store.customerTurn(id, text));
-        return [];
-      }
-      if (closed.has(item.state)) {
-        const last = this.store.messages(id).at(-1);
-        return turn.kind === 'confirm' && last?.actor === 'agent' && item.state !== 'closed' ? asReplies(last.text) : [];
-      }
-      if (item.state === 'write_pending') {
-        const pending = this.store.pending(id, item.pending_action ?? (item.reason === addressReason ? 'address' : 'reattempt'));
-        if (pending) return this.#execute(pending);
-        throw new AppError(409, 'This request requires review in the ops timeline.');
-      }
-
-      if (isDirectedAbuse(text)) {
-        return this.#respond(id, 'Sent an abusive message.', dialogue(item.language).close, 'closed');
-      }
-
-      let detected;
-      let decision;
-      const addressFlow = item.reason === addressReason && (!item.pending_action || item.pending_action === 'address');
-      if (this.agent && turn.kind === 'unclear') {
-        const draft = addressFlow ? this.store.addressDraft(id) : null;
-        const parsed = draft ? readAddress(text, draft) : null;
-        const addressFields = parsed ? Object.keys(parsed.fields) : [];
-        if (parsed?.pinProvided) addressFields.push('pincode');
-        const result = await this.agent({ text, addressFields, language: item.language, reason: item.reason,
-          expectedAddressField: draft ? nextAddressField(draft) : undefined,
-          pendingAction: item.pending_action ?? (draft && item.state === 'awaiting_confirmation' ? 'address' : null),
-          proposedDate: item.proposed_date, proposedSlot: item.proposed_slot,
-          today: todayInIndia(now) });
-        if (this.store.suppressed(item.contact_key)) return [];
-        if (result) {
-          decision = result.decision;
-          item.language = this.#language(item.brand, result.language);
-          this.store.run('UPDATE case_controls SET language = ? WHERE case_id = ?', item.language, id);
-          this.store.event(id, 'Gemini interpreted message', decision);
-          if (decision === 'opt_out') {
-            const copy = dialogue(item.language);
-            if (readIntent(text) === 'close') return this.#respond(id, 'Sent an abusive message.', copy.close, 'closed');
-            return this.#respond(id, 'Asked about messaging preferences.', copy.confirmOptOut, 'awaiting_details');
-          }
-          if (decision === 'human') return this.#handoff(item, dialogue(item.language).handoff);
-          detected = agentIntents[decision];
-          if (decision === 'delivery') turn = { kind: 'slot', date: result.date, slot: result.slot };
-        } else {
-          const fallback = readFallback(text, now, parsed);
-          // Revoke any approval target before processing the replacement turn.
-          // Even a known fallback intent needs a freshly presented proposal.
-          if (item.state === 'awaiting_confirmation') {
-            this.store.transaction(() => {
-              this.store.run("UPDATE cases SET state = 'awaiting_details', proposed_date = NULL, proposed_slot = NULL WHERE id = ?", id);
-              this.store.run('UPDATE case_controls SET pending_action = NULL, rto_reason = NULL WHERE case_id = ?', id);
-            });
-            Object.assign(item, { state: 'awaiting_details', pending_action: null, proposed_date: null, proposed_slot: null });
-          }
-          this.store.event(id, 'Local fallback', fallback ? 'Interpreted delivery request.' : 'Asked for clarification.');
-          if (!fallback) {
-            const copy = dialogue(item.language);
-            const prompt = addressFlow ? addressCopy(item.language)[nextAddressField(draft) ?? 'edit']
-              : item.reason === 'COD_NOT_READY' ? copy.cash : item.reason === 'CUSTOMER_REFUSED' ? copy.refusal : copy.chooseSlot;
-            return this.#respond(id, 'Sent a delivery message.', prompt, 'awaiting_details');
-          }
-          detected = fallback.intent;
-          turn = fallback.turn ?? turn;
-          if (fallback.address) decision = 'address';
+      const choice = readTurn(text, this.clock());
+      const matchesReadback = item.pending_action === 'reattempt' && item.state === 'awaiting_confirmation'
+        && reviewed.proposed_date === item.proposed_date && reviewed.proposed_slot === item.proposed_slot;
+      let replies;
+      if (['slot', 'stop', 'decline', 'change'].includes(choice.kind) || (choice.kind === 'confirm' && matchesReadback)) {
+        try {
+          replies = await this.#receiveTurn(id, text, { byVoice: true });
+        } catch (error) {
+          if (!(error instanceof TmsError && error.retryable)) throw error;
+          this.voice.finish(id, 'The confirmed action is awaiting the transport system result.');
+          return { ...this.chat(this.store.case(id)), spoken: 'Your confirmation is saved. The transport system is still being updated.' };
         }
-      } else if (!this.agent) {
-        detected = readIntent(text);
+      } else {
+        this.#revokeVoiceProposal(id);
+        this.store.event(id, 'Voice clarification', 'Speech was unclear or silent. Any prior slot proposal was withdrawn.');
       }
-
-      const copy = dialogue(item.language);
-      const intent = detected === 'declined' && turn.kind === 'slot' ? null : detected;
-      if (intent === 'close') return this.#respond(id, 'Sent an abusive message.', copy.close, 'closed');
-      if (intent === 'noPromise') return this.#respond(id, 'Asked for a concession.', copy.noPromise, 'awaiting_details');
-      if (intent === 'redirect') return this.#respond(id, 'Asked about an unrelated topic.', copy.redirect, 'awaiting_details');
-      const disposition = ['prepaid', 'rto', 'disputed'].includes(intent);
-      if (intent === 'ambiguous' || (disposition && turn.kind === 'slot' && turn.date && turn.slot)) {
-        return this.#respond(id, 'Asked about more than one delivery action.', copy.clarifyAction, 'awaiting_details');
+      const updated = this.store.case(id);
+      if (updated.state === 'scheduled') {
+        this.voice.finish(id, 'Customer confirmed the delivery slot on the browser call.');
+        return { ...this.chat(updated), spoken: replies[0]?.text.replace('(IST)', 'India Standard Time') };
       }
-      if (intent === 'declined') return this.#respond(id, 'Declined the proposed action.', copy.clarifyAction, 'awaiting_details');
-      if (item.pending_action === 'payment-mode' || item.pending_action === 'rto') {
-        if (turn.kind === 'confirm' && item.state === 'awaiting_confirmation') return this.#confirmDisposition(item);
-        if (intent === 'question' || (!intent && !['slot', 'clarify_slot', 'change'].includes(turn.kind))) {
-          const response = item.pending_action === 'rto' ? `${copy.rtoClarify} ${copy.rto}` : `${copy.prepaidClarify} ${copy.prepaid}`;
-          return this.store.transaction(() => {
-            this.store.message(id, 'customer', 'Asked for clarification on the pending action.');
-            this.store.message(id, 'agent', response);
-            return asReplies(response);
-          });
-        }
-      }
-      if (disposition) return this.#offerDisposition(item, intent);
-      if (intent === 'question') return this.#respond(id, 'Asked about a delivery action.', copy.clarifyAction, 'awaiting_details');
-      if (addressFlow && (!this.agent || turn.kind !== 'slot')) {
-        if (!this.#policy(item.brand).actions.includes('address')) return this.#handoff(item, copy.handoff);
-        return this.#receiveAddress(item, !this.agent || decision === 'address' ? text : '', turn.kind);
-      }
-
-      if (turn.kind === 'clarify_slot') {
-        const prompt = turn.date ? copy.chooseTime : turn.slot ? copy.chooseDay : copy.chooseSlot;
-        return this.#respond(id, 'Asked about an unclear delivery slot.', prompt, 'awaiting_details', turn.date, turn.slot);
-      }
-      if (turn.kind === 'slot' && !this.#policy(item.brand).actions.includes('reattempt')) return this.#handoff(item, copy.handoff);
-
-      if (turn.kind === 'confirm' && item.state === 'awaiting_confirmation') {
-        if (!validDate(item.proposed_date, this.clock())) {
-          return this.#respond(id, 'Confirmed the proposed slot.',
-            `${copy.expiredDay} ${copy.chooseSlot}`, 'awaiting_details');
-        }
-        const operation = this.store.transaction(() => {
-          this.store.message(id, 'customer', 'Confirmed the proposed slot.');
-          this.store.event(id, 'Slot confirmed', slotLabel(item.proposed_date, item.proposed_slot));
-          this.store.run("UPDATE cases SET state = 'write_pending' WHERE id = ?", id);
-          this.store.run("UPDATE case_controls SET pending_action = 'reattempt' WHERE case_id = ?", id);
-          return this.store.newOperation(id, 'reattempt', {
-            date: item.proposed_date, slot: item.proposed_slot, note: 'Confirmed by customer in Dellivery chat'
-          });
-        });
-        return this.#execute(operation);
-      }
-      if (turn.kind === 'change') {
-        return this.#respond(id, 'Asked to change the proposed action.', copy.chooseSlot, 'awaiting_details');
-      }
-      if (turn.kind === 'slot') {
-        const date = turn.date ?? item.proposed_date;
-        const slot = turn.slot ?? item.proposed_slot;
-        if (!date && !slot) return this.#respond(id, 'Requested another delivery.', copy.chooseSlot, 'awaiting_details');
-        if (date && !validDate(date, this.clock())) {
-          return this.#respond(id, 'Requested an unavailable day.',
-            copy.invalidDay,
-            'awaiting_details', null, slot);
-        }
-        if (date && slot) {
-          const summary = slotLabel(date, slot);
-          return this.#respond(id, `Requested ${summary}.`,
-            copy.proposeSlot(slotLabel(date, slot, item.language)),
-            'awaiting_confirmation', date, slot);
-        }
-        const response = date ? copy.chooseTime : copy.chooseDay;
-        return this.#respond(id, date ? 'Selected a delivery day.' : `Selected the ${slot} slot.`,
-          response, 'awaiting_details', date, slot);
-      }
-
-      const response = item.state === 'awaiting_confirmation'
-        ? copy.proposeSlot(slotLabel(item.proposed_date, item.proposed_slot, item.language))
-        : item.reason === 'COD_NOT_READY' ? copy.cash : item.reason === 'CUSTOMER_REFUSED' ? copy.refusal : copy.chooseSlot;
-      return this.#respond(id, 'Asked about the delivery.', response,
-        item.state, item.proposed_date, item.proposed_slot);
+      if (updated.state === 'opted_out' || updated.owner === 'ops') return { ...this.chat(updated), spoken: replies?.[0]?.text };
+      const prompt = updated.state === 'awaiting_confirmation'
+        ? `I can book ${slotLabel(updated.proposed_date, updated.proposed_slot).replace('(IST)', 'India Standard Time')}. Say yes to confirm, or tell me a different day or time.`
+        : updated.proposed_date ? 'Which time should I use, morning, afternoon, or evening?'
+          : updated.proposed_slot ? 'Which day should I use for that time?'
+            : `${choice.kind === 'unclear' || choice.kind === 'clarify_slot' ? 'I did not catch a clear request. ' : ''}${saySlot}`;
+      this.voice.advance(updated, prompt);
+      return this.chat(updated);
     });
   }
 
@@ -559,7 +640,7 @@ export class Conversations {
     for (const { id } of this.store.dueContacts(now)) {
       await this.#caseSerial(id, async () => {
         const item = this.store.case(id);
-        if (item.owner === 'ops' || item.state !== 'awaiting_details') return;
+        if (item.owner === 'ops' || !['awaiting_details', 'awaiting_confirmation'].includes(item.state)) return;
         if (this.store.suppressed(item.contact_key)) {
           this.store.run('UPDATE case_controls SET reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', id);
           await this.voice?.cancel(id);
@@ -574,6 +655,7 @@ export class Conversations {
           });
         } else if (item.reminder_at === null && item.handoff_at !== null && item.handoff_at <= now) {
           if (await this.voice?.due(item, now)) return;
+          if (this.store.voiceSession(id)) this.#revokeVoiceProposal(id);
           this.store.transaction(() => {
             this.store.run("UPDATE case_controls SET owner = 'ops', handoff_at = NULL WHERE case_id = ?", id);
             this.store.event(id, 'Ops handoff', 'No customer chat reply after automated follow-up.');
@@ -591,6 +673,10 @@ export class Conversations {
       if (item.owner !== owner) {
         this.store.transaction(() => {
           this.store.run('UPDATE case_controls SET owner = ?, reminder_at = NULL, handoff_at = NULL WHERE case_id = ?', owner, id);
+          if (owner === 'ops' && item.state === 'awaiting_confirmation') {
+            this.store.run("UPDATE cases SET state = 'awaiting_details', proposed_date = NULL, proposed_slot = NULL WHERE id = ?", id);
+            this.store.run('UPDATE case_controls SET pending_action = NULL, rto_reason = NULL WHERE case_id = ?', id);
+          }
           this.store.event(id, owner === 'ops' ? 'Operator took over' : 'Agent resumed', 'Ownership changed in the ops console.');
         });
         if (owner === 'ops') await this.voice?.cancel(id);
@@ -599,11 +685,15 @@ export class Conversations {
     });
   }
 
-  voiceReply(id, action) {
+  voiceReply(id, action, turn) {
     return this.#caseSerial(id, () => {
       const item = this.store.case(id);
-      if (!this.voice?.respond(item, action, this.clock().getTime())) throw new AppError(409, 'This call is no longer available.');
-      return this.chat(item);
+      const now = this.clock().getTime();
+      if (action === 'hangup' && this.voice?.view(item, now)?.two_way) {
+        this.#revokeVoiceProposal(id);
+        this.voice.finish(id, 'The customer ended the browser call.');
+      } else if (!this.voice?.respond(item, action, now, turn)) throw new AppError(409, 'This call is no longer available.');
+      return this.chat(this.store.case(id));
     });
   }
 
@@ -633,10 +723,11 @@ export class Conversations {
   }
 
   #customerMessages(item) {
-    const messages = this.store.messages(item.id);
+    const messages = this.store.conversationMessages(item.id);
     if (item.reason === addressReason && !item.pending_action && item.state === 'awaiting_confirmation') {
       const draft = this.store.addressDraft(item.id);
-      if (draft && !nextAddressField(draft)) messages.at(-1).text = addressReview(draft);
+      const review = messages.findLast(entry => entry.actor === 'agent');
+      if (review && draft && !nextAddressField(draft)) review.text += addressReview(draft).slice(addressCopy(draft.language).review.length);
     }
     return messages;
   }
