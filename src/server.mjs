@@ -16,6 +16,7 @@ const clientFiles = new Map([
   ['/ops', ['index.html', 'text/html']],
   ['/app.mjs', ['app.mjs', 'text/javascript']],
   ['/voice-audio.mjs', ['voice-audio.mjs', 'text/javascript']],
+  ['/voice-capture.mjs', ['voice-capture.mjs', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']]
 ]);
 const asset = name => readFileSync(new URL(`../public/${name}`, import.meta.url));

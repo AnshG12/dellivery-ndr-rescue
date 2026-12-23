@@ -110,6 +110,7 @@ async function chat(token) {
   let callState;
   let speech;
   let recording;
+  let capture;
   let voiceFinished = false;
   let version = 0;
   const path = `/api/chat/${token}`;
@@ -132,8 +133,8 @@ async function chat(token) {
     const nextState = call?.two_way ? `turn:${call.turn}:${call.heard}` : call?.state ?? (voiceFinished ? 'finished' : null);
     if (callState === nextState) return;
     callState = nextState;
+    capture?.abort();
     if (!call) {
-      recording?.stop();
       if (speech) {
         speech.onend = speech.onerror = null;
         window.speechSynthesis.cancel();
@@ -152,20 +153,32 @@ async function chat(token) {
       callPanel.replaceChildren(element('strong', '', 'Incoming call from Dellivery'), actions);
     } else if (call.two_way) {
       const actions = element('div', 'voice-actions');
-      const record = callButton('Record reply', () => speakReply(call, record));
+      const micStatus = element('p', 'status-message');
+      micStatus.setAttribute('role', 'status');
+      const meter = element('meter');
+      meter.setAttribute('aria-label', 'Microphone level');
+      meter.max = 1;
+      meter.hidden = true;
+      const record = callButton('Record reply', () => speakReply(call, record, micStatus, meter));
       record.disabled = !call.heard;
+      if (call.heard) micStatus.textContent = 'Wait for the microphone, then speak a short reply in English.';
       actions.append(callButton('Replay prompt', () => playVoice(call), 'secondary'), record,
-        callButton('End call', () => voiceAction('hangup'), 'secondary'));
+        callButton('End call', () => {
+          capture?.abort();
+          void voiceAction('hangup');
+        }, 'secondary'));
       if (call.sample_allowed) {
         const clip = element('input');
         clip.type = 'file';
         clip.accept = 'audio/*,.wav';
         clip.setAttribute('aria-label', 'Upload a spoken test reply');
         clip.disabled = !call.heard;
-        clip.addEventListener('change', () => { if (clip.files[0]) void sendVoiceAudio(call, clip.files[0]); });
+        clip.addEventListener('change', () => {
+          if (!capture && clip.files[0]) void sendVoiceAudio(call, () => pcmVoice(clip.files[0]));
+        });
         actions.append(clip);
       }
-      callPanel.replaceChildren(element('strong', '', 'Delivery reschedule call'), element('p', '', call.text), actions);
+      callPanel.replaceChildren(element('strong', '', 'Delivery reschedule call'), element('p', '', call.text), actions, micStatus, meter);
     } else {
       const actions = element('div', 'voice-actions');
       actions.append(callButton('Play voice message', () => playVoice(call), 'secondary'));
@@ -174,7 +187,7 @@ async function chat(token) {
   }
 
   function playVoice(call) {
-    if (speech) return;
+    if (speech || capture) return;
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
       status.textContent = 'Voice playback is unavailable. The message is visible above.';
       return;
@@ -193,33 +206,56 @@ async function chat(token) {
     window.speechSynthesis.speak(utterance);
   }
 
-  async function speakReply(call, button) {
-    if (recording) return recording.stop();
-    if (speech || voiceBusy) return;
+  async function speakReply(call, button, micStatus, meter) {
+    if (capture && recording) return recording.stop();
+    if (speech || voiceBusy || capture) return;
+    const controller = new AbortController();
+    capture = controller;
     button.disabled = true;
+    micStatus.textContent = 'Waiting for microphone access…';
+    let receivingAudio = false;
     try {
-      recording = await recordVoice();
-      if (snapshot.voice_call?.turn !== call.turn || !snapshot.voice_call?.two_way) recording.stop();
+      recording = await recordVoice({
+        signal: controller.signal,
+        onLevel: level => {
+          if (!receivingAudio) {
+            receivingAudio = true;
+            micStatus.textContent = 'Microphone on. Speak now, then stop recording. You have up to six seconds.';
+            button.disabled = false;
+          }
+          meter.value = level;
+        }
+      });
+      if (controller.signal.aborted) return;
       button.textContent = 'Stop recording';
-      button.disabled = false;
-      const audio = await recording.audio;
-      await sendVoiceAudio(call, audio);
+      micStatus.textContent = 'Starting microphone…';
+      meter.value = 0;
+      meter.hidden = false;
+      const { pcm, heard } = await recording.audio;
+      if (controller.signal.aborted) return;
+      capture = null;
+      button.disabled = true;
+      meter.hidden = true;
+      micStatus.textContent = 'Checking your reply…';
+      await sendVoiceAudio(call, () => pcm, heard ? '' : 'No microphone signal was detected. Check your selected input or reply in chat.');
     } catch (error) {
-      status.textContent = error.message;
+      if (!controller.signal.aborted) micStatus.textContent = error.message;
     } finally {
+      if (capture === controller) capture = null;
       recording = null;
       button.textContent = 'Record reply';
       button.disabled = false;
+      meter.hidden = true;
     }
   }
 
-  async function sendVoiceAudio(call, blob) {
+  async function sendVoiceAudio(call, readPcm, inputStatus = '') {
     if (voiceBusy || sending || speech || !snapshot.voice_call?.two_way || snapshot.voice_call.turn !== call.turn) return;
     voiceBusy = true;
     version++;
-    status.textContent = 'Listening to your reply…';
+    status.textContent = 'Checking your voice reply…';
     try {
-      const pcm = await pcmVoice(blob);
+      const pcm = await readPcm();
       const response = await fetch(`${path}/voice/turn`, {
         method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-voice-turn': String(call.turn) }, body: pcm
       });
@@ -227,7 +263,7 @@ async function chat(token) {
       if (!response.ok) throw new Error(data.error ?? 'Voice request failed.');
       voiceFinished = !data.voice_call;
       render(data);
-      status.textContent = chatStatus(data);
+      status.textContent = chatStatus(data) || inputStatus;
       if (data.spoken) playVoice({ text: data.spoken, locale: 'en-IN', final: true });
       else if (data.voice_call?.two_way) playVoice(data.voice_call);
     } catch (error) {
@@ -321,7 +357,7 @@ async function chat(token) {
     send(input.value);
   });
   window.addEventListener('pagehide', () => {
-    recording?.stop();
+    capture?.abort();
     if (snapshot?.voice_call?.two_way) fetch(`${path}/voice`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'hangup' }), keepalive: true
     }).catch(() => {});
