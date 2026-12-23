@@ -12,6 +12,7 @@ const prepaidRequest = /\b(?:(?:send|give|request) (?:me )?(?:(?:a|the|an) )?(?:
 const returnRequest = /^(?:(?:please|could you|can you)\s+)?(?:return|send it back|cancel|refuse delivery)\b|\b(?:i don't want it|nahi chahiye|wapas le jao|wapas bhej do|cancel karo)\b|नहीं चाहिए|वापस ले|रद्द कीजिए|இனி வேண்டாம்|திருப்பி அனுப்ப|ரத்து செய்ய/u;
 
 export function readFallback(raw, now, parsedAddress) {
+  if (parsedAddress?.unclearLine1) return { address: true };
   const text = supportText(raw);
   if (text && conditional.test(text)) return { intent: 'ambiguous' };
   const intent = text ? readIntent(text) : null;

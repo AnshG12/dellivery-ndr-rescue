@@ -1,7 +1,10 @@
 export const languages = ['en', 'hinglish', 'hi', 'ta'];
 export const outcomes = ['reattempt', 'address', 'payment-mode', 'rto'];
+export const isGreeting = text => /^(?:hi|hey|hello|good (?:morning|afternoon|evening)|namaste|नमस्ते|வணக்கம்)[.!?।]*$/iu
+  .test(text.normalize('NFKC').trim());
 const lines = {
   en: {
+    hello: 'Hi! I can help with your delivery.',
     unreachable: 'Hi, this is Dellivery. We couldn’t reach you for your delivery.',
     future: 'Hi, this is Dellivery. We can arrange another delivery attempt.',
     cash: 'Hi, this is Dellivery. Would you like to pay online or choose another delivery slot?',
@@ -39,6 +42,7 @@ const lines = {
     thanks: 'Thank you.'
   },
   hinglish: {
+    hello: 'Hi! Main aapki delivery mein madad kar sakta hoon.',
     unreachable: 'Hi, Dellivery se. Delivery ke time hum aapse contact nahi kar paaye.',
     future: 'Hi, Dellivery se. Hum delivery dobara arrange kar sakte hain.',
     cash: 'Hi, Dellivery se. Online pay karna hai ya delivery ka naya slot chahiye?',
@@ -76,6 +80,7 @@ const lines = {
     thanks: 'Shukriya.'
   },
   hi: {
+    hello: 'नमस्ते! मैं आपकी डिलीवरी में मदद कर सकता हूँ।',
     unreachable: 'नमस्ते, यह Dellivery है। डिलीवरी के समय हम आपसे संपर्क नहीं कर पाए।',
     future: 'नमस्ते, यह Dellivery है। हम दोबारा डिलीवरी की व्यवस्था कर सकते हैं।',
     cash: 'नमस्ते, यह Dellivery है। क्या आप ऑनलाइन भुगतान करना चाहेंगे या डिलीवरी का नया समय चुनना चाहेंगे?',
@@ -113,6 +118,7 @@ const lines = {
     thanks: 'धन्यवाद।'
   },
   ta: {
+    hello: 'வணக்கம்! உங்கள் டெலிவரிக்கு உதவுகிறேன்.',
     unreachable: 'வணக்கம், இது Dellivery. டெலிவரி நேரத்தில் உங்களைத் தொடர்புகொள்ள முடியவில்லை.',
     future: 'வணக்கம், இது Dellivery. மீண்டும் டெலிவரி செய்ய ஏற்பாடு செய்யலாம்.',
     cash: 'வணக்கம், இது Dellivery. ஆன்லைனில் பணம் செலுத்த விரும்புகிறீர்களா அல்லது வேறு டெலிவரி நேரம் வேண்டுமா?',

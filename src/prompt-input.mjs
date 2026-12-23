@@ -12,7 +12,7 @@ const vocabulary = new Set(`
   back bank be before better both book booking bring but buy by call called calling can can't cancel card cash change choose
   close come confirm confirmation contact correct could cricket current day decide decided deciding declined deliver delivery
   didn't did do does don't driver either else evening ever explain free from give go good had has hasn't have help here
-  him home how human i if in instead is it it's later leave let like link make me message messages missed morning my
+  hello hey hi him home how human i if in instead is it it's later leave let like link make me message messages missed morning my
   need neither never next no no more not now of off office okay on once one online only operator or order ordered our out
   package parcel pay payment people phone please prepaid put qr recommend refund remove reschedule return returned rather
   said saturday schedule score seller send sent set settle shipment should slot sorry stop sunday support sure switch take
@@ -34,14 +34,14 @@ const vocabulary = new Set(`
   sahi shaam subah tha thi theek toh tum usi wala wapas waise pagal bekaar match karo ek
   aane aaoge aur badal badalna bagair baje bas bata dijiye dikkat diye dusra galti hai idhar kaam kahan karwa koi
   cod de dena deta ka laga lagta mil milta naam naya nikal par pata pahunch pincode pooch puch rahe rahi ruk samajh se sirf tak
-  tab thoda waqt wajah wahan yahan ye yeh zaroori zyada
+  namaste tab thoda waqt wajah wahan yahan ye yeh zaroori zyada
   आज आप अगर अभी अब आ आइए आना आया ऑर्डर और कर करना करिए करूँ क्या कहाँ कहीं कैसे कैश कृपया कल का कि की कीजिए को कोई
   गया घर चाहिए जी जीता छूट था थी तो था दिन दीजिए दो दोपहर नहीं नकद पे पहले पहुँचा फोन फ़ोन पैसे परसों पाया भेज भेजिए
   बंद माफ़ माफ रद्द मैं मैंने मत मैच में मुझे लेने ले लूँगा लीजिए वापस वापसी वाला वही विक्रेता समय सही सामान सुबह
   सकते सकता संदेश शाम था था नहीं ही हूँ हाँ है हुआ होगा होंगे कृपा यह लेना परेशान बेकार तुम लोग करो कौन भुगतान
   अनलाइन ऑनलाइन दीजिये भेजें सही ठीक अभी रख रहे दीजिए जाइए यूपीआई लिंक हो किया
   पता पते बदल बदलना गलत नंबर सड़क बिल्डिंग पिनकोड पिन कोड दरवाज़ा गेट दफ़्तर काम पर कार्यालय व्यस्त वापस
-  इस उसी के पास या तय भरना चाहता पहुँच ठीक-ठीक करीब कितने बजे बाद पहले उपलब्ध समय तक इंतज़ार वजह दिक्कत पूछ जानना समझ दीजिए चाहिए
+  नमस्ते इस उसी के पास या तय भरना चाहता पहुँच ठीक-ठीक करीब कितने बजे बाद पहले उपलब्ध समय तक इंतज़ार वजह दिक्कत पूछ जानना समझ दीजिए चाहिए
   ஆம் இல்லை நான் எனக்கு இது இதை இந்த இப்போது இனி இன்னும் இன்று அல்லது அடுத்த அனுப்ப அனுப்புங்கள் அனுப்பாதீர்கள்
   அணுக அழைப்பு ஆன்லைனில் ஆர்டர் எடுக்கவில்லை என்ன எப்படி எப்போது கடை காலை காசு கட்ட கட்டணம் கிடைக்கவில்லை
   கொடுத்தால் கொண்டு கொள்ள கோரிக்கை செய்ய செய்யவில்லை செய்யாதீர்கள் செலுத்த செலுத்தலாமா செலுத்தலாம் சரி செய்தி
@@ -50,7 +50,7 @@ const vocabulary = new Set(`
   வரும் வர வாருங்கள் வராதீர்கள் வாங்குகிறேன் விற்பனையாளரிடமே விற்பனையாளருக்கு வழியாக வேண்டாம் நீங்க நீங்கள்
   எந்த ஏன் ஜெயித்தார் யார் மேட்ச் முன்கூட்டியே விரும்புகிறேன் அனுப்ப வேண்டாம் செய்யுங்கள்
   முகவரி முகவரியை மாற்ற மாற்றுவது தவறு பின்கோடு அஞ்சல் குறியீடு அடையாளம் வீட்டு எண் தெரு அருகில்
-  இந்தப் கார்டு வேலை வேலைக்கு சென்றேன் அலுவலகம் வீட்டில் இல்லை இருந்தேன் வருமா சரியான நேரம் வரை பிறகு முன் காத்திருக்க
+  வணக்கம் இந்தப் கார்டு வேலை வேலைக்கு சென்றேன் அலுவலகம் வீட்டில் இல்லை இருந்தேன் வருமா சரியான நேரம் வரை பிறகு முன் காத்திருக்க
 `.trim().split(/\s+/u));
 
 function mayIntroducePerson(text) {
@@ -128,12 +128,12 @@ function permittedMessage(text) {
   return message;
 }
 
-export function promptInput({ text, history = [], addressFields = [], language, reason, expectedAddressField,
+export function promptInput({ text, history = [], addressFields = [], unclearAddressLine = false, language, reason, expectedAddressField,
   pendingAction, proposedDate, proposedSlot, today, allowedActions = [], state }) {
   const suppliedFields = fields.filter(field => addressFields.includes(field));
-  const message = suppliedFields.length
-    ? `Delivery details supplied: ${suppliedFields.join(', ')}. Values are private.`
-    : permittedMessage(text);
+  const message = unclearAddressLine
+    ? 'The customer supplied an unclear house and street line. Values are private.'
+    : suppliedFields.length ? `Delivery details supplied: ${suppliedFields.join(', ')}. Values are private.` : permittedMessage(text);
   if (!message) return null;
   const recentMessages = history.slice(-3).flatMap(previous => {
     if (typeof previous !== 'string' || previous.length > 300) return [];

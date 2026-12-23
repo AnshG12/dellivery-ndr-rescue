@@ -1,3 +1,5 @@
+import { isGreeting } from './dialogue.mjs';
+
 const pinLabel = /^(?:pincode|pin(?:\s*code)?|postal code|पिन\s*कोड|பின்\s*கோடு)(?=$|[\s:=])\s*[:=]?\s*(?:is\s+)?/iu;
 const landmarkLabel = /^(?:landmark|near|next\s+to|beside|opposite|ke\s+paas|लैंडमार्क|அடையாளம்)(?=$|[\s:=])\s*[:=]?\s*(?:is\s+)?/iu;
 const landmarkSuffix = /\s+(?:ke\s+paas|के\s+पास|அருகில்)[.。।]?$/iu;
@@ -10,6 +12,7 @@ const copy = {
   en: {
     opening: 'Hi, this is Dellivery. We couldn’t locate your delivery address.',
     line1: 'Please send your house or flat number and street or building name.',
+    clarifyLine1: 'Could you confirm the house or flat number and give the full street or building name? For example, “Flat 12, Cedar Court”.',
     landmark: 'What is a nearby landmark? For example, “landmark: city library”.',
     pincode: 'Please send your six-digit delivery pincode.',
     city: 'Which city is the address in?',
@@ -25,6 +28,7 @@ const copy = {
   hinglish: {
     opening: 'Hi, Dellivery se. Humein aapka delivery address nahi mila.',
     line1: 'Apna ghar ya flat number aur street ya building ka naam bhejiye.',
+    clarifyLine1: 'Ghar ya flat number saaf nahi hai. Number ke saath street ya building ka poora naam bhejiye.',
     landmark: 'Paas ka landmark batayiye.',
     pincode: 'Apna 6-digit delivery pincode bhejiye.',
     city: 'Yeh address kis city mein hai?',
@@ -40,6 +44,7 @@ const copy = {
   hi: {
     opening: 'नमस्ते, यह Dellivery है। हमें आपका डिलीवरी पता नहीं मिला।',
     line1: 'कृपया घर या फ़्लैट का नंबर और सड़क या इमारत का नाम भेजें।',
+    clarifyLine1: 'घर या फ़्लैट का नंबर स्पष्ट नहीं है। कृपया नंबर के साथ सड़क या इमारत का पूरा नाम भेजें।',
     landmark: 'कृपया पास की कोई पहचान वाली जगह बताएं।',
     pincode: 'कृपया डिलीवरी का छह अंकों वाला पिनकोड भेजें।',
     city: 'यह पता किस शहर में है?',
@@ -55,6 +60,7 @@ const copy = {
   ta: {
     opening: 'வணக்கம், இது Dellivery. உங்கள் டெலிவரி முகவரியைக் கண்டுபிடிக்க முடியவில்லை.',
     line1: 'வீடு அல்லது குடியிருப்பு எண்ணையும் தெரு அல்லது கட்டிடத்தின் பெயரையும் அனுப்புங்கள்.',
+    clarifyLine1: 'வீடு அல்லது குடியிருப்பு எண் தெளிவாக இல்லை. எண்ணுடன் தெரு அல்லது கட்டிடத்தின் முழுப் பெயரையும் அனுப்புங்கள்.',
     landmark: 'அருகில் உள்ள அடையாள இடத்தைக் குறிப்பிடுங்கள்.',
     pincode: 'ஆறு இலக்க டெலிவரி பின்கோடை அனுப்புங்கள்.',
     city: 'இந்த முகவரி எந்த நகரத்தில் உள்ளது?',
@@ -89,9 +95,25 @@ function normalizeDigits(text) {
 }
 
 const clean = (value, max = 200) => value?.trim().replace(/^[\s:=-]+|[\s.।。]+$/gu, '').slice(0, max) ?? '';
-const containsHouseNumber = text => /\d/.test(text)
-  && !/(?:\+91[ -]?)?\d{10}|\d\s*%|\b(?:discount|refund|phone number|order number)\b/i.test(text);
+const homeNumber = /(?<!\d)\d{1,4}(?!\d)/u;
+const leadingNumber = /^(?:[a-z]{1,2}-)?\d{1,4}[a-z]?(?=$|[\s,/-])/iu;
+const unitLabel = /\b(?:flat|house|ghar|plot|unit|door|floor|block|sector|no|number)\b|मकान|फ़्लैट|घर|வீட்டு|குடியிருப்பு|எண்/iu;
+const placeLabel = /\b(?:street|st|road|rd|lane|avenue|ave|cross|marg|nagar|colony|park|building|tower|apartments?|society|complex|court|layout|vihar|enclave|residency)\b|सड़क|गली|इमारत|बिल्डिंग|தெரு|கட்டிடம்/iu;
+const shortNumberFragment = /^(?:[\p{L}\p{M}.'’-]+\s+)?\d{1,4}[a-z]?$/iu;
+const nonAddressNumber = /@|https?:|\d{7,}|\d\s*%|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:discount|refund|phone number|order number|awb|otp)\b/iu;
 const looksLikePlace = text => /\p{L}/u.test(text) && !/@|https?:|\d{7,}/i.test(text);
+
+function classifyAddressLine(raw) {
+  const line = normalizeDigits(raw ?? '');
+  if (!homeNumber.test(line) || nonAddressNumber.test(line)) return '';
+  const hasPlaceType = placeLabel.test(line);
+  const addressShape = leadingNumber.test(line) || unitLabel.test(line) || hasPlaceType;
+  if (!addressShape) return shortNumberFragment.test(line.split(',')[0]) ? 'unclear' : '';
+  const names = (line.replace(/\d+[a-z]?/giu, '').match(/[\p{L}\p{M}]+/gu) ?? [])
+    .filter(word => !unitLabel.test(word) && !placeLabel.test(word) && !/^(?:address|at|the|in|on|is|ka|का)$/iu.test(word));
+  const minimum = hasPlaceType ? 1 : 2;
+  return names.length >= minimum ? 'complete' : 'unclear';
+}
 
 export function readAddress(text, draft) {
   const input = normalizeDigits(text).trim().replace(preamble, '').replace(addressLabel, '')
@@ -131,11 +153,13 @@ export function readAddress(text, draft) {
   }
 
   const line1 = parts.join(', ');
-  if (containsHouseNumber(line1)) {
+  const lineType = classifyAddressLine(line1);
+  const hasLine1 = classifyAddressLine(draft.line1) === 'complete';
+  if (lineType === 'complete') {
     fields.line1 = clean(line1);
-  } else if (parts.length === 1 && looksLikePlace(line1)) {
-    if (draft.line1 && !draft.landmark && !fields.landmark && pins.size === 0) fields.landmark = clean(line1);
-    else if (draft.line1 && draft.landmark && !draft.city && pins.size === 0) fields.city = clean(line1, 100);
+  } else if (hasLine1 && parts.length === 1 && !/\d/u.test(line1) && !isGreeting(line1) && looksLikePlace(line1) && pins.size === 0) {
+    if (!draft.landmark && !fields.landmark) fields.landmark = clean(line1);
+    else if (draft.landmark && !draft.city) fields.city = clean(line1, 100);
   }
 
   for (const key of Object.keys(fields)) {
@@ -144,6 +168,7 @@ export function readAddress(text, draft) {
   const candidate = [...pins][0];
   return {
     fields,
+    unclearLine1: lineType === 'unclear',
     pinProvided: pins.size > 0,
     pinConflict: pins.size > 1,
     pin: pins.size === 1 && /^\d{6}$/.test(candidate) ? candidate : null
@@ -151,6 +176,7 @@ export function readAddress(text, draft) {
 }
 
 export function nextAddressField(draft) {
+  if (classifyAddressLine(draft.line1) !== 'complete') return 'line1';
   return editableFields.find(key => key === 'pincode' ? !draft.pinVerified : !draft[key]);
 }
 

@@ -1,6 +1,6 @@
 import { addressCopy, addressLanguage, addressPayload, addressReview, nextAddressField, readAddress } from './address.mjs';
 import { safeAgentReply } from './agent.mjs';
-import { dialogue, languages, outcomes } from './dialogue.mjs';
+import { dialogue, isGreeting, languages, outcomes } from './dialogue.mjs';
 import { readFallback } from './fallback.mjs';
 import { isDirectedAbuse, readIntent } from './intent.mjs';
 import { availableDates, readControl, readTurn, slotLabel, todayInIndia, validDate } from './schedule.mjs';
@@ -209,7 +209,8 @@ export class Conversations {
     if (kind === 'confirm') {
       const missing = nextAddressField(draft);
       if (item.state !== 'awaiting_confirmation' || missing) {
-        return this.#addressResponse(id, 'Asked about the address correction.', copy[missing] ?? copy.edit, draft);
+        const prompt = missing === 'line1' && draft.line1 ? copy.clarifyLine1 : copy[missing] ?? copy.edit;
+        return this.#addressResponse(id, 'Asked about the address correction.', prompt, draft);
       }
       const operation = this.store.transaction(() => {
         this.store.saveAddressDraft(id, draft);
@@ -224,9 +225,17 @@ export class Conversations {
       return this.#addressResponse(id, 'Asked to edit the address.', copy.edit, draft);
     }
 
-    const { fields, pinProvided, pinConflict, pin } = readAddress(text, draft);
+    const { fields, unclearLine1, pinProvided, pinConflict, pin } = readAddress(text, draft);
+    if (unclearLine1) {
+      delete draft.line1;
+      return this.#addressResponse(id, 'Address line needed clarification.', copy.clarifyLine1, draft,
+        'awaiting_details', undefined, drafted);
+    }
     if (!pinProvided && Object.keys(fields).length === 0) {
-      return this.#addressResponse(id, 'Asked about the address correction.', copy[nextAddressField(draft)] ?? copy.edit, draft,
+      const missing = nextAddressField(draft);
+      const prompt = missing === 'line1' && draft.line1 ? copy.clarifyLine1 : copy[missing] ?? copy.edit;
+      const response = isGreeting(text) && !drafted ? `${dialogue(item.language).hello} ${prompt}` : prompt;
+      return this.#addressResponse(id, 'Asked about the address correction.', response, draft,
         'awaiting_details', undefined, drafted);
     }
     Object.assign(draft, fields);
@@ -476,12 +485,14 @@ export class Conversations {
     let drafted = '';
     let explanation = '';
     const addressFlow = Boolean(draft) && (!item.pending_action || item.pending_action === 'address');
+    const greeting = isGreeting(text);
     if (this.agent && turn.kind === 'unclear') {
       const informational = pendingQuestion.test(text.trim()) || /[?？]\s*$/u.test(text);
-      const parsed = addressFlow && !informational ? readAddress(text, draft) : null;
+      const parsed = addressFlow && !informational && !greeting ? readAddress(text, draft) : null;
       const addressFields = parsed ? Object.keys(parsed.fields) : [];
       if (parsed?.pinProvided) addressFields.push('pincode');
-      const result = await this.agent({ text, addressFields, language: item.language, reason: item.reason, state: item.state,
+      const result = await this.agent({ text, addressFields, unclearAddressLine: parsed?.unclearLine1,
+        language: item.language, reason: item.reason, state: item.state,
         history: draft || item.reason === addressReason || item.state === 'address_updated' ? [] : this.store.recentCustomerText(id),
         allowedActions: this.#policy(item.brand).actions,
         expectedAddressField: addressFlow ? nextAddressField(draft) : undefined,
@@ -490,9 +501,10 @@ export class Conversations {
         today: todayInIndia(now) });
       if (this.store.suppressed(item.contact_key)) return [];
       if (result) {
-        // A labeled or standalone PIN was already extracted locally. The provider
-        // sees its field name only, so it cannot decide whether the value was supplied.
-        decision = parsed?.pinProvided ? 'address' : result.decision;
+        // The provider sees field names only. Local parsing owns what needs to
+        // be clarified or checked, as well as the actual values.
+        decision = parsed?.pinProvided || parsed?.unclearLine1 || parsed?.fields.line1
+          ? 'address' : greeting ? 'continue' : result.decision;
         item.language = this.#language(item.brand, result.language);
         if (result.language === item.language) drafted = safeAgentReply(result.reply);
         const copy = dialogue(item.language);
@@ -540,6 +552,7 @@ export class Conversations {
         }
         this.store.event(id, 'Local fallback', fallback ? 'Interpreted delivery request.' : 'Asked for clarification.');
         if (!fallback) {
+          if (greeting && addressFlow) return this.#receiveAddress(item, text, turn.kind);
           const copy = dialogue(item.language);
           const prompt = addressFlow ? addressCopy(item.language)[nextAddressField(draft) ?? 'edit']
             : item.reason === 'COD_NOT_READY' || item.reason === 'CUSTOMER_REFUSED' ? copy.clarifyAction : copy.chooseSlot;
@@ -566,7 +579,8 @@ export class Conversations {
         'awaiting_details', null, null, drafted);
     }
     if (intent === 'declined') return this.#respond(id, 'Declined the proposed action.', copy.clarifyAction, 'awaiting_details');
-    if ((intent === 'question' || decision === 'continue') && item.state === 'awaiting_confirmation') {
+    if ((intent === 'question' || decision === 'continue') && item.state === 'awaiting_confirmation'
+      && (!addressFlow || !nextAddressField(draft))) {
       return this.#explainProposal(item, explanation, acknowledgement);
     }
     if (item.pending_action === 'payment-mode' || item.pending_action === 'rto') {
@@ -582,7 +596,7 @@ export class Conversations {
       if (!this.#policy(item.brand).actions.includes('address')) return this.#handoff(item, copy.handoff);
       if (!draft) this.store.saveAddressDraft(id, { city: '', language: item.language });
       const values = this.agent && !addressFlow ? readAddress(text, {}) : null;
-      const supplied = !this.agent || (decision === 'address' && (addressFlow || (values?.fields.line1 && values.pinProvided)));
+      const supplied = greeting || !this.agent || (decision === 'address' && (addressFlow || (values?.fields.line1 && values.pinProvided)));
       return this.#receiveAddress(item, supplied ? text : '', turn.kind, acknowledgement);
     }
 

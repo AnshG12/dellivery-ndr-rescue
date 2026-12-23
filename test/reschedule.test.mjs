@@ -210,6 +210,59 @@ test('Gemini routes address corrections without receiving address values', async
   assert.equal(JSON.parse(mock.writes[0].payload).pincode, '400021');
 });
 
+test('the address agent greets and clarifies an ambiguous number before collecting a landmark', async t => {
+  const mock = mockTms({ address: true });
+  const inputs = [];
+  const agent = geminiAgent({ key: 'test-provider-key', fetchImpl: async (_url, options) => {
+    const input = JSON.parse(JSON.parse(options.body).contents[0].parts[0].text);
+    inputs.push(input);
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { text: JSON.stringify(input.message === 'hello'
+        ? { decision: 'continue', language: 'en', reply: 'Hi! I can help you correct the delivery address.' }
+        : { decision: input.message.includes('line1.') ? 'continue' : 'address', language: 'en', reply: '' }) }
+    ] } }] });
+  } });
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const id = (await open(request)).data.conversation_id;
+  const path = `${startPath}/${id}/messages`;
+  const turn = async text => (await request(path, { text })).data.messages[0].text;
+
+  assert.match(await turn('hello'), /^Hi! I can help you correct the delivery address\./);
+  const clarification = await turn('london 32');
+  assert.match(clarification, /confirm the house or flat number.*full street or building name/);
+  assert.doesNotMatch(clarification, /nearby landmark|london 32/i);
+  assert.ok(!store.addressDraft(id).line1);
+  assert.equal(store.case(id).state, 'awaiting_details');
+  assert.deepEqual(mock.pinChecks, []);
+  assert.doesNotMatch(JSON.stringify(inputs), /london|\b32\b/i);
+  await turn('Yes');
+  assert.equal(mock.writes.length, 0);
+
+  assert.match(await turn('Flat 32, Maple Court'), /nearby landmark/);
+  assert.match(await turn('hello'), /Hi![\s\S]*nearby landmark/);
+  assert.ok(!store.addressDraft(id).landmark);
+  await turn('Near Test Library');
+  assert.match(await turn('400021'), /check the corrected address/);
+  assert.equal(mock.writes.length, 0);
+  assert.match(await turn('Yes'), /address has been updated/);
+  assert.equal(mock.writes.length, 1);
+  assert.equal(JSON.parse(mock.writes[0].payload).line1, 'Flat 32, Maple Court');
+});
+
+test('an ambiguous address line saved by an older build cannot be confirmed', async t => {
+  const mock = mockTms({ address: true });
+  const { request, store } = await listen(t, mock);
+  const id = (await open(request)).data.conversation_id;
+  store.saveAddressDraft(id, { line1: 'london 32', landmark: 'Test Library', city: 'Mumbai', pincode: '400021',
+    pinVerified: true, language: 'en' });
+  store.run("UPDATE cases SET state = 'awaiting_confirmation' WHERE id = ?", id);
+  store.run("UPDATE case_controls SET pending_action = 'address' WHERE case_id = ?", id);
+  const result = await request(`${startPath}/${id}/messages`, { text: 'Yes' });
+  assert.match(result.data.messages[0].text, /confirm the house or flat number/);
+  assert.equal(store.case(id).state, 'awaiting_details');
+  assert.equal(mock.writes.length, 0);
+});
+
 test('Gemini replies with context, answers a timing question, and leaves approval to chat', async t => {
   const mock = mockTms();
   const inputs = [];
