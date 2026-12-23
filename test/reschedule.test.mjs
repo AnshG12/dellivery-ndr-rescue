@@ -344,6 +344,20 @@ test('a model-selected slot cannot turn an unresolved Tamil choice into approval
   assert.equal(mock.writes.length, 0);
 });
 
+test('asking how payment works cannot stage a prepaid change in Hindi', async t => {
+  for (const agent of [undefined, async () => ({ decision: 'prepaid', language: 'hi' })]) {
+    const mock = mockTms({ reason: 'COD_NOT_READY', language: 'hi' });
+    const { request, store } = await listen(t, mock, {}, clock, agent);
+    const { data } = await open(request);
+    const path = `${startPath}/${data.conversation_id}/messages`;
+    await request(path, { text: 'ऑनलाइन भुगतान कैसे होगा?' });
+    assert.equal(store.case(data.conversation_id).state, 'awaiting_details');
+    assert.equal(store.case(data.conversation_id).pending_action, null);
+    await request(path, { text: 'हाँ' });
+    assert.deepEqual(mock.writes, []);
+  }
+});
+
 test('Gemini request bodies and logs exclude multilingual customer identifiers', async t => {
   const logs = [];
   for (const method of ['log', 'warn', 'error']) t.mock.method(console, method, (...args) => logs.push(args));
@@ -873,6 +887,40 @@ test('polling crosses pages, ignores stale fixtures, deduplicates and verifies a
   assert.equal(metrics.rescue_percent, 100);
   assert.equal(metrics.cost_per_rescued_inr, 7.5);
   assert.equal(store.timeline(id).filter(item => item.event === 'Delivery verified').length, 1);
+});
+
+test('outreach counts the first outbound message once per tenant shipment and scopes rescue to that cohort', async t => {
+  const { store } = await listen(t, mockTms());
+  const tenant = store.putCredential('synthetic-tenant-a');
+  const otherTenant = store.putCredential('synthetic-tenant-b');
+  const makeCase = (scope, id, awb) => store.createCase(scope, {
+    awb, ndr_id: id, brand: 'Synthetic Shop', reason_code: 'CUSTOMER_NOT_REACHABLE'
+  }, {
+    language: 'en', attempted: clock().getTime(), reminder: null, handoff: null, paymentMode: 'COD'
+  }).id;
+  const first = makeCase(tenant, 'first-ndr', 'SYNTHETIC-1');
+  store.event(first, 'NDR received', 'A synthetic attempt failed.');
+  store.customerTurn(first, 'I missed the delivery.');
+  assert.equal(store.metrics().contacted, 0);
+
+  store.message(first, 'agent', 'Would you like to choose another delivery slot?');
+  assert.equal(store.metrics().contacted, 1);
+  store.message(first, 'agent', 'Reply when you are ready to choose a slot.');
+  const followUp = makeCase(tenant, 'second-ndr', 'SYNTHETIC-1');
+  store.message(followUp, 'operator', 'I can help with your delivery.');
+  assert.equal(store.metrics().contacted, 1);
+
+  const sameAwb = makeCase(otherTenant, 'tenant-b-ndr', 'SYNTHETIC-1');
+  store.message(sameAwb, 'operator', 'Let us know when you are available.');
+  assert.equal(store.metrics().contacted, 2);
+
+  const uncontacted = makeCase(tenant, 'uncontacted-ndr', 'SYNTHETIC-2');
+  for (const id of [followUp, uncontacted]) {
+    store.run("UPDATE cases SET state = 'scheduled' WHERE id = ?", id);
+    store.run("UPDATE case_controls SET delivery_status = 'DELIVERED' WHERE case_id = ?", id);
+  }
+  const { contacted, rescued, rescue_percent } = store.metrics();
+  assert.deepEqual({ contacted, rescued, rescue_percent }, { contacted: 2, rescued: 1, rescue_percent: 50 });
 });
 
 test('a newer NDR for the same shipment supersedes an unconfirmed proposal', async t => {

@@ -287,9 +287,12 @@ export class Store {
   }
 
   metrics() {
-    const { contacted, resolved, rescued } = this.get(`SELECT COUNT(*) contacted,
-      COALESCE(SUM(resolved),0) resolved, COALESCE(SUM(rescued),0) rescued FROM (
-        SELECT MAX(state IN ('scheduled','address_updated','prepaid_pending','rto_confirmed','opted_out')) resolved,
+    const { contacted, resolved, rescued } = this.get(`SELECT COALESCE(SUM(outreach), 0) contacted,
+      COALESCE(SUM(resolved), 0) resolved, COALESCE(SUM(outreach AND rescued), 0) rescued FROM (
+        SELECT MAX(EXISTS (
+            SELECT 1 FROM messages m WHERE m.case_id = cases.id AND m.actor IN ('agent', 'operator')
+          )) outreach,
+          MAX(state IN ('scheduled','address_updated','prepaid_pending','rto_confirmed','opted_out')) resolved,
           MAX(COALESCE(delivery_status, '') = 'DELIVERED' AND state IN ('scheduled','address_updated','prepaid_pending')) rescued
         FROM cases JOIN case_controls ON case_id = id GROUP BY scope, awb
       )`);

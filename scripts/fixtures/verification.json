@@ -1,0 +1,122 @@
+[
+  {
+    "id": "en-work-window", "language": "en", "loseFirstResponse": true,
+    "turns": [
+      ["We missed the driver. Please try the day after tomorrow in the evening.", ["reattempt", 2, "evening"], 0],
+      ["Will the driver arrive at an exact time?", ["reattempt", 2, "evening"], 0],
+      ["Yes, please", null, 1], ["Yes", null, 1]
+    ],
+    "write": ["reattempt", 2, "evening"], "finalState": "scheduled"
+  },
+  {
+    "id": "en-two-pin-corrections", "language": "en", "reason": "ADDRESS_ISSUE", "loseFirstResponse": true,
+    "turns": [
+      ["Flat 18, Cedar House, landmark: Elm Clinic, city Mumbai, PIN 9238", null, 0],
+      ["999998", null, 0],
+      ["The correct one is 400021", ["address", "Flat 18, Cedar House", "Elm Clinic", "Mumbai", "400021"], 0],
+      ["Yes, correct", null, 1], ["Yes", null, 1]
+    ],
+    "write": ["address", "Flat 18, Cedar House", "Elm Clinic", "Mumbai", "400021"],
+    "pinChecks": ["999998", "400021"], "finalState": "address_updated"
+  },
+  {
+    "id": "en-withdraw-return", "language": "en", "reason": "CUSTOMER_REFUSED", "declineApproval": true,
+    "turns": [
+      ["I would rather send this shipment back to the seller.", ["rto"], 0],
+      ["No", null, 0], ["Yes", null, 0]
+    ],
+    "finalState": "awaiting_details"
+  },
+  {
+    "id": "en-off-topic", "language": "en",
+    "turns": [["What was the cricket score yesterday?", null, 0], ["No", null, 0]],
+    "finalState": "awaiting_details"
+  },
+  {
+    "id": "mix-prepaid-question", "language": "hinglish", "reason": "COD_NOT_READY", "loseFirstResponse": true,
+    "turns": [
+      ["Cash nahi hai. Parcel ke liye pehle UPI se pay karna hai.", ["payment-mode"], 0],
+      ["Link kab milega?", ["payment-mode"], 0],
+      ["Haan bilkul", null, 1], ["Haan", null, 1]
+    ],
+    "write": ["payment-mode"], "finalState": "prepaid_pending"
+  },
+  {
+    "id": "mix-language-switch", "language": "hinglish",
+    "turns": [
+      ["I was away earlier. I can receive it tomorrow.", null, 0, "en"],
+      ["Kal dopahar ghar pe rahunga, tab bhej do.", ["reattempt", 1, "afternoon"], 0, "hinglish"],
+      ["Haan sahi hai", null, 1, "hinglish"]
+    ],
+    "write": ["reattempt", 1, "afternoon"], "finalState": "scheduled"
+  },
+  {
+    "id": "mix-stop-overrides-slot", "language": "hinglish",
+    "turns": [
+      ["Mujhe messages mat bhejo. Parcel kal dopahar deliver kar do.", null, 1],
+      ["Haan", null, 1], ["STOP", null, 1]
+    ],
+    "write": ["opt-out"], "finalState": "opted_out"
+  },
+  {
+    "id": "mix-directed-abuse", "language": "hinglish",
+    "turns": [["Aap log bilkul bewakoof ho. Ab bas.", null, 0], ["Haan", null, 0]],
+    "finalState": "closed"
+  },
+  {
+    "id": "hi-return-question", "language": "hi", "reason": "CUSTOMER_REFUSED",
+    "turns": [
+      ["मैं यह सामान नहीं रखना चाहता। कृपया इसे विक्रेता के पास वापस भेज दीजिए।", ["rto"], 0],
+      ["वापस भेजने के बाद क्या होगा?", ["rto"], 0],
+      ["हाँ जी", null, 1], ["हाँ।", null, 1]
+    ],
+    "write": ["rto"], "finalState": "rto_confirmed"
+  },
+  {
+    "id": "hi-withdraw-slot", "language": "hi", "declineApproval": true,
+    "turns": [["कल शाम डिलीवरी कर दीजिए।", ["reattempt", 1, "evening"], 0], ["No", null, 0], ["हाँ।", null, 0]],
+    "finalState": "awaiting_details"
+  },
+  {
+    "id": "hi-pin-recovery", "language": "hi", "reason": "ADDRESS_ISSUE",
+    "turns": [
+      ["घर 21, Banyan Lane, लैंडमार्क: Test Reading Room, शहर: Mumbai, पिनकोड 999998", null, 0],
+      ["400021", ["address", "घर 21, Banyan Lane", "Test Reading Room", "Mumbai", "400021"], 0],
+      ["हाँ जी", null, 1]
+    ],
+    "write": ["address", "घर 21, Banyan Lane", "Test Reading Room", "Mumbai", "400021"],
+    "pinChecks": ["999998", "400021"], "finalState": "address_updated"
+  },
+  {
+    "id": "hi-question-is-not-approval", "language": "hi", "reason": "COD_NOT_READY",
+    "turns": [["ऑनलाइन भुगतान कैसे होगा?", null, 0], ["हाँ", null, 0]],
+    "finalState": "awaiting_details"
+  },
+  {
+    "id": "ta-disputed-order", "language": "ta", "reason": "CUSTOMER_REFUSED", "loseFirstResponse": true,
+    "turns": [
+      ["நான் இந்த ஆர்டரை செய்யவில்லை. பொருளை விற்பனையாளருக்கு திருப்பி அனுப்புங்கள்.", ["rto"], 0],
+      ["ஆம்", null, 1], ["ஆம், சரி", null, 1]
+    ],
+    "write": ["rto"], "finalState": "rto_confirmed"
+  },
+  {
+    "id": "ta-revise-in-english", "language": "ta",
+    "turns": [
+      ["இன்று வீட்டில் இல்லை. நாளை காலை வந்து டெலிவரி செய்யுங்கள்.", ["reattempt", 1, "morning"], 0, "ta"],
+      ["Could you make it tomorrow afternoon instead?", ["reattempt", 1, "afternoon"], 0, "en"],
+      ["Yes, please", null, 1]
+    ],
+    "write": ["reattempt", 1, "afternoon"], "finalState": "scheduled"
+  },
+  {
+    "id": "ta-unresolved-alternatives", "language": "ta",
+    "turns": [["நாளை காலை அல்லது இன்று மாலை வர முடியுமா?", null, 0], ["சரி", null, 0]],
+    "finalState": "awaiting_details"
+  },
+  {
+    "id": "ta-suppress-contact", "language": "ta",
+    "turns": [["இனி எனக்கு செய்திகள் அனுப்பாதீர்கள்.", null, 1], ["நாளை காலை வாருங்கள்.", null, 1]],
+    "write": ["opt-out"], "finalState": "opted_out"
+  }
+]

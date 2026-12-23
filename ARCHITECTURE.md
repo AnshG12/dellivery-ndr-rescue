@@ -46,11 +46,11 @@ The poll worker follows `next_page` through the open feed and deduplicates by te
 
 A case with no customer response gets one durable chat reminder. If the customer still does not reply, the case transfers to ops. Ownership and reminder actions are serialized per shipment. Operator takeover pauses automation. Earlier confirmed operations can still settle.
 
-The dashboard counts contacted and resolved shipments once per tenant and AWB. Ops search and filters run against the full database before pagination. Resolved includes applied dispositions or opt-out. Verified rescue rate is delivered shipments after an intervention divided by contacted shipments. Median resolution is failed attempt to first applied disposition, with timing measured per NDR case. The rupee metric divides attributable configured spend by verified delivered rescues.
+The dashboard counts outreach once per tenant and AWB, starting with the first recorded outbound agent or operator message in any case for that shipment. Reminders and later cases do not add to the count. Resolved includes applied dispositions or opt-out and is also deduplicated by tenant and AWB. Verified rescue rate divides verified deliveries after an intervention within the outreach cohort by the size of that same cohort. Ops search and filters run against the full database before pagination. Median resolution is failed attempt to first applied disposition, with timing measured per NDR case. The rupee metric divides attributable configured spend by verified delivered rescues.
 
 ## Trade-offs
 
 - **Single app and SQLite.** The deployment uses one replica for shared serialization, rate limiting and durable operations. A multi-replica rollout needs distributed leases and rate coordination.
 - **Model input minimization.** A closed delivery vocabulary limits what leaves the application and routes unfamiliar wording to local handling. The operator timeline records whether the model interpreted the turn or the application used fallback. The free-tier sandbox uses synthetic data.
 - **Patient recovery of uncertain writes.** The operation ledger keeps the original request stable. Before production, confirm the upstream idempotency retention and how operators can correct a booked route.
-- **Web-chat pilot.** Contacted means the initial message was staged in the customer’s case. A production messaging provider supplies real outreach, delivery receipts and customer consent. Verified deliveries come from TMS status.
+- **Web-chat pilot.** Outreach initiated measures creation of a customer-facing message. Delivery receipts would come from a production messaging provider. Verified shipment deliveries come from TMS status.

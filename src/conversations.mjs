@@ -2,7 +2,7 @@ import { addressCopy, addressLanguage, addressPayload, addressReview, nextAddres
 import { safeAgentReply } from './agent.mjs';
 import { dialogue, isGreeting, languages, outcomes } from './dialogue.mjs';
 import { readFallback } from './fallback.mjs';
-import { isDirectedAbuse, readIntent } from './intent.mjs';
+import { isDirectedAbuse, isInformationalQuestion, readIntent } from './intent.mjs';
 import { availableDates, readControl, readTurn, slotLabel, todayInIndia, validDate } from './schedule.mjs';
 import { TmsError } from './tms.mjs';
 
@@ -465,6 +465,7 @@ export class Conversations {
     }
 
     const draft = this.store.addressDraft(id);
+    const asksForInfo = isInformationalQuestion(text) && !possibleRevision.test(text.toLowerCase());
     if (turn.kind === 'decline') {
       if (draft) {
         this.store.saveAddressDraft(id, { city: draft?.city ?? '', language: item.language });
@@ -476,7 +477,7 @@ export class Conversations {
       return this.#respond(id, 'Approval received without a proposal.', dialogue(item.language).nextAction, 'awaiting_details');
     }
     if (!this.agent && item.state === 'awaiting_confirmation' && turn.kind !== 'confirm' &&
-      ((pendingQuestion.test(text.trim()) && !possibleRevision.test(text.toLowerCase())) || backgroundOnly.test(text.trim()))) {
+      (asksForInfo || (pendingQuestion.test(text.trim()) && !possibleRevision.test(text.toLowerCase())) || backgroundOnly.test(text.trim()))) {
       return this.#explainProposal(item);
     }
 
@@ -487,7 +488,7 @@ export class Conversations {
     const addressFlow = Boolean(draft) && (!item.pending_action || item.pending_action === 'address');
     const greeting = isGreeting(text);
     if (this.agent && turn.kind === 'unclear') {
-      const informational = pendingQuestion.test(text.trim()) || /[?？]\s*$/u.test(text);
+      const informational = asksForInfo || pendingQuestion.test(text.trim()) || /[?？]\s*$/u.test(text);
       const parsed = addressFlow && !informational && !greeting ? readAddress(text, draft) : null;
       const addressFields = parsed ? Object.keys(parsed.fields) : [];
       if (parsed?.pinProvided) addressFields.push('pincode');
@@ -505,6 +506,7 @@ export class Conversations {
         // be clarified or checked, as well as the actual values.
         decision = parsed?.pinProvided || parsed?.unclearLine1 || parsed?.fields.line1
           ? 'address' : greeting ? 'continue' : result.decision;
+        if (asksForInfo && ['delivery', 'address', 'prepaid', 'rto', 'disputed'].includes(decision)) decision = 'question';
         item.language = this.#language(item.brand, result.language);
         if (result.language === item.language) drafted = safeAgentReply(result.reply);
         const copy = dialogue(item.language);
@@ -540,6 +542,10 @@ export class Conversations {
         if (decision === 'delivery') turn = { kind: 'slot', date: result.date, slot: result.slot };
       } else {
         if (resolved) return this.#sendReply(id, this.#resolution(item));
+        if (asksForInfo && item.state === 'awaiting_confirmation' && (!addressFlow || !nextAddressField(draft))) {
+          this.store.event(id, 'Local fallback', 'Answered a question about the existing proposal.');
+          return this.#explainProposal(item);
+        }
         const fallback = readFallback(text, now, parsed);
         // Revoke any approval target before processing the replacement turn.
         // Even a known fallback intent needs a freshly presented proposal.

@@ -106,7 +106,7 @@ const looksLikePlace = text => /\p{L}/u.test(text) && !/@|https?:|\d{7,}/i.test(
 function classifyAddressLine(raw) {
   const line = normalizeDigits(raw ?? '');
   if (!homeNumber.test(line) || nonAddressNumber.test(line)) return '';
-  const hasPlaceType = placeLabel.test(line);
+  const hasPlaceType = placeLabel.test(line) || /\b[\p{L}\p{M}]+ house\b/iu.test(line);
   const addressShape = leadingNumber.test(line) || unitLabel.test(line) || hasPlaceType;
   if (!addressShape) return shortNumberFragment.test(line.split(',')[0]) ? 'unclear' : '';
   const names = (line.replace(/\d+[a-z]?/giu, '').match(/[\p{L}\p{M}]+/gu) ?? [])

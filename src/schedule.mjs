@@ -65,6 +65,7 @@ export function readTurn(raw, now) {
   const rejected = scheduleClauses.filter(part => dayOrTime.test(part) && (
     /\b(?:not|except|avoid|no|don't|do not|cannot|can't|won't)\s+(?:(?:be available|be home|come|deliver|send|take it|receive it|make it|available|home)(?:\s+it)?\s+)?(?:(?:on|in|the|this)\s+)*\b(?:today|tomorrow|kal|parso|aaj|morning|afternoon|evening|subah|dopahar|shaam|sham|sunday|monday|tuesday|wednesday|thursday|friday|saturday|\d{4}-\d{2}-\d{2})\b/.test(part)
     || /\b(?:doesn't work|won't work|isn't possible)\b|\b(?:mat (?:aana|bhej)|nahi chalega)\b|मत\s+(?:आना|भेज)|नहीं\s+चलेगा|வர\s+வேண்டாம்|வராதீர்கள்/u.test(part)
+    || /^\s*aaj\s+(?:நான்\s+)?வீட்டில்\s+(?:இல்லை|இருக்கவில்லை)\s*$/u.test(part)
   ));
   text = scheduleClauses.filter(part => !rejected.includes(part)).join(' ');
 

@@ -15,10 +15,18 @@ export function requestsOptOut(raw) {
 }
 
 const disputed = /\b(?:never ordered|did(?:n't| not) order|order hi nahi kiya|not my order|i did not buy)\b|ऑर्डर नहीं किया|ஆர்டர் செய்யவில்லை/u;
-const returning = /\b(?:return (?:it|the shipment|the package|this order)|send it back|cancel (?:it|this order|my order|karo)|refuse delivery|don't want (?:it|this|the order)(?!\s+to\b)|not interested|nahi chahiye(?:\s+ab)?|wapas (?:le jao|bhej do))\b|नहीं चाहिए|वापस ले|रद्द कीजिए|இனி வேண்டாம்|திருப்பி அனுப்ப|ரத்து செய்ய/u;
+const returning = /\b(?:return (?:it|the shipment|the package|this order)|send (?:it|(?:the|this|my) (?:shipment|parcel|package|order)) back|cancel (?:it|this order|my order|karo)|refuse delivery|don't want (?:it|this|the order)(?!\s+to\b)|not interested|nahi chahiye(?:\s+ab)?|wapas (?:le jao|bhej do))\b|नहीं चाहिए|वापस ले|वापस\s+भेज\s*(?:दीजिए|दें|दो|िए|ें)|रद्द कीजिए|இனி வேண்டாம்|திருப்பி அனுப்ப|ரத்து செய்ய/u;
 const prepaid = /\b(?:prepaid|upi|(?:pay|payment)\s+(?:online|link)|online\s+(?:pay|payment)|pay by card)\b|ऑनलाइन\s+भुगतान|ஆன்லைனில்\s+செலுத்த/u;
-const returnDeclined = /\b(?:don't|do not|never|no need to|would rather not|not going to)(?:\s+want\s+to)?\s+(?:return|cancel|send (?:it|this|the shipment) back)\b|\b(?:return|cancel|wapas)\s+(?:nahi|mat)\b|वापस\s+(?:नहीं|मत)|(?:वापस|रद्द).{0,14}(?:मत\s+कर|नहीं\s+कर)|திருப்பி\s+அனுப்ப\s+வேண்டாம்/u;
+const returnDeclined = /\b(?:don't|do not|never|no need to|would rather not|not going to)(?:\s+want\s+to)?\s+(?:return|cancel|send (?:it|this|(?:the|this|my) (?:shipment|parcel|package|order)) back)\b|\b(?:return|cancel|wapas)\s+(?:nahi|mat)\b|वापस\s+(?:नहीं|मत)|(?:वापस|रद्द).{0,14}(?:मत\s+कर|नहीं\s+कर)|திருப்பி\s+அனுப்ப\s+வேண்டாம்/u;
 const prepaidDeclined = /\b(?:don't|do not|cannot|can't|won't|prefer not to)(?:\s+want\s+to)?\s+(?:switch\s+to\s+prepaid|pay\s+(?:online|by (?:card|upi))|prepay|send\s+(?:a|the)\s+payment link)\b|\b(?:no|not)\s+(?:prepaid|upi)\b|\b(?:online|upi|prepaid).{0,18}\b(?:nahi kar|mat bhej)|ऑनलाइन.{0,18}(?:नहीं|मत)|ஆன்லைனில்.{0,24}(?:வேண்டாம்|முடியாது)/u;
+
+export function isInformationalQuestion(raw) {
+  const parts = clauses(raw);
+  if (parts.length !== 1) return false;
+  const [text] = parts;
+  return /^(?:how|when|where|why)\s+(?!don't you\b)|^what\s+(?:happens|will happen|does|do|is|are|would)\b|^do i need\b|^will (?:it|the driver|the courier)\b/u.test(text)
+    || /\b(?:kaise|kab|kya hoga)\b|(?:कैसे|कब|क्या होगा|कब तक)(?:$|\s)|எப்படி|எப்போது|என்ன ஆகும்/u.test(text);
+}
 
 export function isDirectedAbuse(raw) {
   return clauses(raw).some(part =>
@@ -35,7 +43,7 @@ export function readIntent(raw) {
 
   const signals = new Set();
   for (const part of clauses(text)) {
-    const asksAboutAction = /^(?:how|what|why|when|where|if|will|does|do i|is)\b|^(?:क्या होगा|कैसे|अगर|எப்படி|என்ன ஆகும்)/u.test(part);
+    const asksAboutAction = isInformationalQuestion(part) || /^(?:how|what|why|when|where|if|will|does|do i|is)\b|^(?:क्या होगा|कैसे|अगर|எப்படி|என்ன ஆகும்)/u.test(part);
     const noReturn = returnDeclined.test(part);
     const noPrepaid = prepaidDeclined.test(part);
     if (noReturn || noPrepaid) signals.add('declined');

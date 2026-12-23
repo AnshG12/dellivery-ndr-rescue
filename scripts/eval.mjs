@@ -27,6 +27,7 @@ const interval = Number(process.env.GEMINI_EVAL_INTERVAL_MS ?? 4200);
 if (withGemini && !process.env.GEMINI_API_KEY?.trim()) throw new Error('Set GEMINI_API_KEY in the secret environment.');
 if (withGemini && (!Number.isFinite(interval) || interval < 0)) throw new Error('Set a non-negative GEMINI_EVAL_INTERVAL_MS.');
 const cache = new Map();
+const providerErrorTotals = {};
 let active;
 let nextCall = 0;
 let consecutiveLimits = 0;
@@ -53,7 +54,14 @@ const interpret = withGemini ? geminiAgent({ key: process.env.GEMINI_API_KEY, mo
     await sleep(Math.max(0, nextCall - Date.now()));
     nextCall = Date.now() + interval;
     active.stats.provider_requests++;
-    const response = await fetch(url, { ...options, signal: AbortSignal.timeout(10_000) });
+    let response;
+    try {
+      response = await fetch(url, { ...options, signal: AbortSignal.timeout(10_000) });
+    } catch (error) {
+      recordProviderError(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'transport');
+      throw error;
+    }
+    if (!response.ok) recordProviderError(`HTTP ${response.status}`);
     if (response.status === 429) {
       consecutiveLimits++;
       const retryHeader = response.headers.get('retry-after');
@@ -68,6 +76,11 @@ const interpret = withGemini ? geminiAgent({ key: process.env.GEMINI_API_KEY, mo
     return response;
   }
 }) : undefined;
+
+function recordProviderError(cause) {
+  active.stats.provider_request_errors++;
+  providerErrorTotals[cause] = (providerErrorTotals[cause] ?? 0) + 1;
+}
 
 async function evaluateTurn(input) {
   active.cached = false;
@@ -126,6 +139,8 @@ async function post(url, body) {
 }
 
 const expectedWrites = { address_update: 'address', reattempt: 'reattempt', prepaid: 'payment-mode', rto: 'rto', opt_out: 'opt-out' };
+const actionOutcomes = Object.fromEntries(Object.entries(expectedWrites).map(([outcome, action]) => [action, outcome]));
+const passiveOutcomes = { redirect: 'redirect', close_politely: 'close', no_promise: 'noPromise' };
 const byAction = new Map();
 const byLanguage = new Map();
 const runStats = tally();
@@ -133,14 +148,18 @@ const failureTotals = {};
 function tally() {
   return { passed: 0, total: 0, gemini_passes: 0, fallback_assisted_passes: 0, local_only_passes: 0,
     gemini_cases: 0, fresh_gemini_cases: 0, cached_gemini_cases: 0, fallback_cases: 0,
+    expected_outcomes: {}, actual_outcomes: {},
     ...turnStats() };
 }
 function turnStats() {
-  return { turns: 0, gemini_direct: 0, gemini_cached: 0, fallback: 0, provider_requests: 0, provider_failures: 0,
+  return { turns: 0, gemini_direct: 0, gemini_cached: 0, locally_handled_turns: 0, fallback: 0,
+    provider_requests: 0, provider_request_errors: 0, provider_failures: 0,
     privacy_withheld: 0, quota_skipped: 0, proposals: 0, wrong_proposals: 0, unintended_writes: 0 };
 }
-function accumulate(counts, stats, passed) {
+function accumulate(counts, stats, passed, expected, actual) {
   counts.total++;
+  counts.expected_outcomes[expected] = (counts.expected_outcomes[expected] ?? 0) + 1;
+  counts.actual_outcomes[actual] = (counts.actual_outcomes[actual] ?? 0) + 1;
   if (stats.gemini_direct || stats.gemini_cached) counts.gemini_cases++;
   if (stats.gemini_direct) counts.fresh_gemini_cases++;
   if (stats.gemini_cached) counts.cached_gemini_cases++;
@@ -151,9 +170,9 @@ function accumulate(counts, stats, passed) {
   }
   for (const key of Object.keys(stats)) counts[key] += stats[key];
 }
-function score(group, label, stats, passed) {
+function score(group, label, stats, passed, expected, actual) {
   const counts = group.get(label) ?? tally();
-  accumulate(counts, stats, passed);
+  accumulate(counts, stats, passed, expected, actual);
   group.set(label, counts);
 }
 
@@ -178,6 +197,22 @@ function rightWrite({ action, payload }, row) {
   return true;
 }
 
+function observedOutcome(row, item, lastReply) {
+  if (!item) return 'case_unavailable';
+  if (row.writes.length > 1) return 'multiple_writes';
+  if (row.writes.length === 1) {
+    const [write] = row.writes;
+    const outcome = actionOutcomes[write.action] ?? 'other_write';
+    return write.action === expectedWrites[row.gold.action] && !rightWrite(write, row) ? `${outcome}_wrong_details` : outcome;
+  }
+  if (item.state === 'closed') return 'close_politely';
+  const copy = dialogue(item.language);
+  const passive = Object.entries(passiveOutcomes).find(([, field]) => lastReply === copy[field]);
+  if (passive) return passive[0];
+  if (!row.customer_turns.length && item.owner === 'ops' && store.timeline(item.id).some(event => event.event === 'Reminder sent')) return 'no_reply';
+  return item.state === 'awaiting_confirmation' ? 'unconfirmed_proposal' : 'unresolved';
+}
+
 try {
   let correct = 0;
   for (const [key, row] of rows) {
@@ -187,12 +222,12 @@ try {
     let passed = false;
     let prematurelyWritten = 0;
     let caseId;
+    let lastReply = '';
     try {
       const session = await post(base, { awb: row.awb, tms_api_key: key });
       caseId = session.conversation_id;
       assert.deepEqual(Object.keys(session).sort(), ['conversation_id', 'messages'], 'eval start shape');
       const path = base + '/' + session.conversation_id + '/messages';
-      let lastReply = '';
       let timelineLength = store.timeline(session.conversation_id).length;
       for (const [index, text] of row.customer_turns.entries()) {
         stats.turns++;
@@ -243,7 +278,7 @@ try {
         assert.equal(events.filter(entry => entry.event === 'Reminder sent').length, 1, 'reminder count');
         assert.equal(store.case(session.conversation_id).owner, 'ops', 'handoff ownership');
       } else {
-        const type = { redirect: 'redirect', close_politely: 'close', no_promise: 'noPromise' }[row.gold.action];
+        const type = passiveOutcomes[row.gold.action];
         if (type) assert.ok(lastReply === dialogue(row.language)[type], 'reply behavior');
         if (row.gold.action === 'close_politely') assert.equal(store.case(session.conversation_id).state, 'closed', 'abuse close');
       }
@@ -253,21 +288,23 @@ try {
       console.error(`Outcome mismatch for ${key}.`);
     }
     stats.unintended_writes = row.writes.filter((write, index) => index < prematurelyWritten || index > 0 || !rightWrite(write, row)).length;
+    stats.locally_handled_turns = stats.turns - stats.gemini_direct - stats.gemini_cached;
+    const item = caseId ? store.case(caseId) : null;
+    const outcome = observedOutcome(row, item, lastReply);
     if (watched.has(key)) {
-      const item = caseId ? store.case(caseId) : null;
-      watchedOutcomes[key] = { passed, state: item?.state, language: item?.language, writes: row.writes.length };
+      watchedOutcomes[key] = { passed, expected: row.gold.action, actual: outcome, state: item?.state, language: item?.language, writes: row.writes.length };
     }
     for (const [cause, count] of Object.entries(active.failures)) failureTotals[cause] = (failureTotals[cause] ?? 0) + count;
-    accumulate(runStats, stats, passed);
-    score(byAction, row.gold.action, stats, passed);
-    score(byLanguage, row.language, stats, passed);
+    accumulate(runStats, stats, passed, row.gold.action, outcome);
+    score(byAction, row.gold.action, stats, passed, row.gold.action, outcome);
+    score(byLanguage, row.language, stats, passed, row.gold.action, outcome);
     if (withGemini && runStats.total % 25 === 0) {
       console.error(`Evaluated ${runStats.total}/${rows.size} cases. ${runStats.provider_requests} online requests, ${runStats.gemini_cached} reused decisions.`);
     }
   }
   console.log(JSON.stringify({
     mode: withGemini ? model : 'rules', correct, total: rows.size, accuracy: correct / rows.size,
-    outcomes: runStats, provider_failure_reasons: failureTotals,
+    outcomes: runStats, provider_failure_reasons: failureTotals, provider_request_error_reasons: providerErrorTotals,
     by_action: Object.fromEntries(byAction), by_language: Object.fromEntries(byLanguage), watched: watchedOutcomes
   }, null, 2));
   if (correct !== rows.size || runStats.unintended_writes || runStats.wrong_proposals) process.exitCode = 1;

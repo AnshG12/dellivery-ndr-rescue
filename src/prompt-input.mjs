@@ -18,7 +18,7 @@ const vocabulary = new Set(`
   said saturday schedule score seller send sent set settle shipment should slot sorry stop sunday support sure switch take
   tell text than thank thanks that that's the them then these there they this time to today tomorrow too travelling try
   tuesday unable unsubscribe up upi us use useless very want was wasn't wasting way weather wednesday week were what
-  when where which who why will with won't work works would wrong yes yesterday yet you your friday monday thursday
+  we when where which who why will with won't work works would wrong yes yesterday yet you your friday monday thursday
   available amount percent percentage discount idiots idiot worst company hell anymore receive swing prefer possible suitable
   i'd i'll i'm we've couldn't wouldn't
   address address's access an apartment appointment arriving away available back because building busy caught check city code correct
@@ -33,7 +33,7 @@ const vocabulary = new Set(`
   kya le lekin lo log lunga main maine mat mein mujhe nahi naye parso paise pay pe pehle phir rahega raha sakta
   sahi shaam subah tha thi theek toh tum usi wala wapas waise pagal bekaar match karo ek
   aane aaoge aur badal badalna bagair baje bas bata dijiye dikkat diye dusra galti hai idhar kaam kahan karwa koi
-  cod de dena deta ka laga lagta mil milta naam naya nikal par pata pahunch pincode pooch puch rahe rahi ruk samajh se sirf tak
+  cod de dena deta ka kab ke laga lagta liye mil milega milta naam naya nikal par pata pahunch pincode pooch puch rahe rahi rahunga ruk samajh se sirf tak
   namaste tab thoda waqt wajah wahan yahan ye yeh zaroori zyada
   आज आप अगर अभी अब आ आइए आना आया ऑर्डर और कर करना करिए करूँ क्या कहाँ कहीं कैसे कैश कृपया कल का कि की कीजिए को कोई
   गया घर चाहिए जी जीता छूट था थी तो था दिन दीजिए दो दोपहर नहीं नकद पे पहले पहुँचा फोन फ़ोन पैसे परसों पाया भेज भेजिए
@@ -41,7 +41,7 @@ const vocabulary = new Set(`
   सकते सकता संदेश शाम था था नहीं ही हूँ हाँ है हुआ होगा होंगे कृपा यह लेना परेशान बेकार तुम लोग करो कौन भुगतान
   अनलाइन ऑनलाइन दीजिये भेजें सही ठीक अभी रख रहे दीजिए जाइए यूपीआई लिंक हो किया
   पता पते बदल बदलना गलत नंबर सड़क बिल्डिंग पिनकोड पिन कोड दरवाज़ा गेट दफ़्तर काम पर कार्यालय व्यस्त वापस
-  नमस्ते इस उसी के पास या तय भरना चाहता पहुँच ठीक-ठीक करीब कितने बजे बाद पहले उपलब्ध समय तक इंतज़ार वजह दिक्कत पूछ जानना समझ दीजिए चाहिए
+  नमस्ते इस इसे उसी के पास या तय भरना चाहता रखना भेजने डिलीवरी पहुँच ठीक-ठीक करीब कितने बजे बाद पहले उपलब्ध समय तक इंतज़ार वजह दिक्कत पूछ जानना समझ दीजिए चाहिए
   ஆம் இல்லை நான் எனக்கு இது இதை இந்த இப்போது இனி இன்னும் இன்று அல்லது அடுத்த அனுப்ப அனுப்புங்கள் அனுப்பாதீர்கள்
   அணுக அழைப்பு ஆன்லைனில் ஆர்டர் எடுக்கவில்லை என்ன எப்படி எப்போது கடை காலை காசு கட்ட கட்டணம் கிடைக்கவில்லை
   கொடுத்தால் கொண்டு கொள்ள கோரிக்கை செய்ய செய்யவில்லை செய்யாதீர்கள் செலுத்த செலுத்தலாமா செலுத்தலாம் சரி செய்தி
@@ -51,6 +51,7 @@ const vocabulary = new Set(`
   எந்த ஏன் ஜெயித்தார் யார் மேட்ச் முன்கூட்டியே விரும்புகிறேன் அனுப்ப வேண்டாம் செய்யுங்கள்
   முகவரி முகவரியை மாற்ற மாற்றுவது தவறு பின்கோடு அஞ்சல் குறியீடு அடையாளம் வீட்டு எண் தெரு அருகில்
   வணக்கம் இந்தப் கார்டு வேலை வேலைக்கு சென்றேன் அலுவலகம் வீட்டில் இல்லை இருந்தேன் வருமா சரியான நேரம் வரை பிறகு முன் காத்திருக்க
+  ஆர்டரை வந்து முடியுமா
 `.trim().split(/\s+/u));
 
 function mayIntroducePerson(text) {
@@ -71,7 +72,7 @@ const parcel = String.raw`(?:parcel|package|shipment|delivery|order)`;
 const transferVerb = String.raw`\b(?:deliver|give|hand|leave|drop|bring|send|pass|return)`;
 const contact = /\b(?:call|ring|contact|phone|text|message|whatsapp|ping|talk to|speak to)\s+\p{L}|\b(?:call|ring|contact|text|message|ping)$|^(?:please )?phone$/u;
 const directContactQuestion = /^(?:(?:can|could|would) (?:you|the driver|the courier) |please )?(?:call|text|message) (?:me|us)(?: before (?:you arrive|arriving|delivery)| when (?:you|they|the driver|the courier) (?:arrive|arrives)| tomorrow| today)?$/u;
-const sellerReturn = /^(?:(?:please|can you|could you) )?(?:return (?:it|the parcel|the shipment|the package|the order)|send (?:it|the parcel|the shipment|the package|the order) back) to the seller$/u;
+const sellerReturn = /^(?:(?:please|can you|could you|i would rather) )?(?:return (?:it|(?:the|this) (?:parcel|shipment|package|order))|send (?:it|(?:the|this) (?:parcel|shipment|package|order)) back) to the seller$/u;
 const spokenRecipient = /\b(?:tell|ask)\s+(?!(?:me|us|about|when|where|what|why|how|if)\b)\p{L}/u;
 const handoff = new RegExp(String.raw`${transferVerb}\b.*\b(?:to|with|for)\s+\p{L}|\b(?:taken|received|collected|signed for)\s+by\s+\p{L}`, 'u');
 const assignedRecipient = new RegExp(String.raw`\b${parcel}\s+(?:is|will be|should be|can be)\s+(?:for|with)\s+\p{L}`, 'u');

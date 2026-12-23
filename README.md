@@ -50,7 +50,7 @@ The first route reads the NDR under the supplied tenant key. The second waits fo
 | Customer chat | Gemini interprets eligible free-form turns, uses recent privacy-filtered context, and drafts acknowledgements or focused questions. Customers can change the issue during chat. Case-specific openings, IST slots, address correction with PIN serviceability, prepaid requests and confirmed returns. English, Hinglish, Hindi and Tamil replies, including native scripts. |
 | Safety and escalation | STOP, polite abuse close, refusal handling, approved replies, one reminder for unanswered cases, followed by an ops handoff. The local fallback requires fresh approval after failed or withheld inference. |
 | Ops console | Live queue filters, searchable AWB/brand, timeline, conversation view, ownership changes and approved operator replies. |
-| Metrics | Unique shipments contacted and resolved, verified deliveries after intervention, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
+| Metrics | Outreach initiated counts tenant/AWB pairs with a recorded outbound chat message. Verified rescue rate uses that same cohort. Ops also tracks resolved shipments, median time to resolution and rupees per verified rescue when pilot spend and verified deliveries exist. |
 | Brand settings | Optional per-brand tone, languages and allowed actions in `BRAND_POLICIES`. |
 | Channel | Railway-hosted web chat and live sandbox TMS. |
 
@@ -73,7 +73,7 @@ The `--gemini` replay uses the production model adapter with the same mock TMS. 
 
 Before contextual replies were introduced, the Gemini replay passed all 300 conversations. That included 242 cases with a Gemini decision, two fallback-assisted passes, and 56 passes handled entirely locally. Across 499 turns, the adapter used 101 fresh Gemini decisions and reused 152 from identical prompts. The 246 local turns included one provider rate-limit response and one turn withheld by the privacy filter. There were zero wrong proposals across 209 checks, zero unintended TMS writes, and zero turns skipped for quota. The command accepts `--watch=` with comma-separated fixture indices to record case outcomes without logging fixture text.
 
-The fresh synthetic suite has 24 cases across English, Hinglish, Hindi and Tamil. It scores completed actions separately from wrong proposals, unintended writes and provider failures. Run `node scripts/eval-unseen.mjs --gemini` with the private key on stdin or in `GEMINI_API_KEY` to evaluate the same Gemini adapter used by the hosted service. Running without `--gemini` measures the offline rules baseline.
+The synthetic suite scores completed actions separately from wrong proposals, unintended writes and provider failures. Run `node scripts/eval-unseen.mjs --gemini` with the private key on stdin or in `GEMINI_API_KEY` to run the 24-case comparison. Use `node scripts/eval-unseen.mjs --fixtures=scripts/fixtures/verification.json --gemini` for 16 additional cases across English, Hinglish, Hindi and Tamil. The additional cases also check PIN recovery, language switching, stale consent and retries after a lost write response. Running without `--gemini` measures the offline rules baseline.
 
 | Synthetic result | Offline rules baseline | Gemini agent |
 | --- | ---: | ---: |

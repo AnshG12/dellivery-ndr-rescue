@@ -386,7 +386,7 @@ async function ops() {
     pageLabel.textContent = `Page ${data.page}`;
     showQueue();
     const totals = data.metrics;
-    const metricValues = [['Contacted', totals.contacted], ['Resolved', totals.resolved],
+    const metricValues = [['Outreach initiated', totals.contacted], ['Resolved', totals.resolved],
       ['Verified rescue rate', `${totals.rescue_percent.toFixed(1)}%`],
       ['Median resolution', totals.median_resolution_minutes === null ? '—' : `${Math.round(totals.median_resolution_minutes)} min`],
       ['Cost per rescue', totals.cost_per_rescued_inr === null ? '—' : `₹${totals.cost_per_rescued_inr.toFixed(2)}`]];
