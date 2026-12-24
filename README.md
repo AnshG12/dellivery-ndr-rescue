@@ -58,6 +58,8 @@ Reminder and handoff intervals default to 60 and 30 minutes. Shorter values can 
 
 ## Verify
 
+Use `sample_conversations.jsonl` from the Dellivery pilot pack v1.1 (`1797841775583-dellivery_pack_v1.1.zip`). That file is byte-for-byte identical to the one used in the existing 300-case replay, including all expected outcomes. The only change inside v1.1 is the pack README, which points to the sandbox already used for live verification and clarifies how it seeds each tenant.
+
 Run the automated regression suite.
 
 ```sh

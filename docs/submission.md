@@ -26,6 +26,7 @@ Railway serves [revision b660782](https://github.com/AnshG12/dellivery-ndr-rescu
 
 ## Verification on the deployed revision
 
+- The existing 300-case replay covers the Dellivery pilot pack v1.1 (`1797841775583-dellivery_pack_v1.1.zip`). Its `sample_conversations.jsonl` is byte-for-byte identical to the replay input. The v1.1 README points to the sandbox already used for live verification.
 - 54 automated tests passed. Fault injection verified one applied TMS change after a lost response and restart for reschedule, address, prepaid, return and opt-out. It also covered the Tamil return and Hinglish PIN correction that were fixed during submission verification.
 - All 300 pilot outcomes matched with Gemini enabled. English 94/94, Hinglish 88/88, Hindi 69/69 and Tamil 49/49. Of 499 turns, 15 used fresh decisions, 65 reused prompts within the run and 419 were handled locally. Four HTTP 429 responses led to 170 quota-skipped provider calls. There were 172 fallback-assisted passes, with zero wrong proposals or unintended writes.
 - The [preceding deployed revision](https://github.com/AnshG12/dellivery-ndr-rescue/commit/85980ce6f4d35910d2b71522288c9f3f7fb214) also passed 300/300 with 101 fresh Gemini decisions, 152 reused decisions and zero quota skips.

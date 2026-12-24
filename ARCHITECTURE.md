@@ -42,6 +42,8 @@ Each confirmed write gets an immutable operation ID and body before network I/O.
 
 ## Ingestion and ops
 
+The Dellivery pilot pack v1.1 documents the sandbox used by this app. Each sandbox key gets its own copy of the 2,000 NDR events with tenant-specific AWB and NDR ID prefixes and fresh attempt times. The v1.1 conversation fixture is byte-for-byte identical to the input used in the [300-case replay](docs/submission.md#verification-on-the-deployed-revision). [TMS sandbox contract](https://d2fx6o52qv8n2b.cloudfront.net/)
+
 The poll worker follows `next_page` through the open feed and deduplicates by tenant and NDR ID. Each sweep stores its initial lookback cutoff and checkpoints after a page is processed. Rate limits and restarts can delay an eligible page without dropping it. Newer NDRs can supersede an unconfirmed proposal for the same shipment. A pending TMS write is reviewed before another case can act on that AWB. The worker also reads shipment status for applied rescue actions and records delivered outcomes once verified. Coverage and throughput depend on the shared sandbox rate budget.
 
 A case with no customer response gets one durable chat reminder. If the customer still does not reply, the case transfers to ops. Ownership and reminder actions are serialized per shipment. Operator takeover pauses automation. Earlier confirmed operations can still settle.
