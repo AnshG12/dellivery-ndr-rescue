@@ -101,6 +101,7 @@ const unitLabel = /\b(?:flat|house|ghar|plot|unit|door|floor|block|sector|no|num
 const placeLabel = /\b(?:street|st|road|rd|lane|avenue|ave|cross|marg|nagar|colony|park|building|tower|apartments?|society|complex|court|layout|vihar|enclave|residency)\b|सड़क|गली|इमारत|बिल्डिंग|தெரு|கட்டிடம்/iu;
 const shortNumberFragment = /^(?:[\p{L}\p{M}.'’-]+\s+)?\d{1,4}[a-z]?$/iu;
 const nonAddressNumber = /@|https?:|\d{7,}|\d\s*%|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:discount|refund|phone number|order number|awb|otp)\b/iu;
+const pinCorrectionLead = /^(?:(?:sorry|actually|it is|the correct one is|wrong pin is|माफ़ कीजिए|மன்னிக்கவும்)(?:[,!\s]+|$))+/iu;
 const looksLikePlace = text => /\p{L}/u.test(text) && !/@|https?:|\d{7,}/i.test(text);
 
 function classifyAddressLine(raw) {
@@ -131,7 +132,7 @@ export function readAddress(text, draft) {
       collectPin(part.replace(pinLabel, ''));
       continue;
     }
-    const barePin = /^(?:(?:sorry|actually|it is|the correct one is|wrong pin is|माफ़ कीजिए|மன்னிக்கவும்)[,!\s]+)*(\d{3,10})(?:\s+(?:is correct|hai|है))?$/iu.exec(part);
+    const barePin = /^(\d{3,10})(?:\s+(?:is correct|hai|है))?$/iu.exec(part.replace(pinCorrectionLead, ''));
     if (barePin && (draft.line1 || barePin[1].length >= 5 || Object.keys(fields).length || parts.length)) {
       collectPin(barePin[1]);
       continue;
@@ -170,6 +171,7 @@ export function readAddress(text, draft) {
     fields,
     unclearLine1: lineType === 'unclear',
     pinProvided: pins.size > 0,
+    pinOnly: pins.size > 0 && Object.keys(fields).length === 0 && parts.every(part => !part.replace(pinCorrectionLead, '')),
     pinConflict: pins.size > 1,
     pin: pins.size === 1 && /^\d{6}$/.test(candidate) ? candidate : null
   };

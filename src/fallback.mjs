@@ -24,9 +24,9 @@ export function readFallback(raw, now, parsedAddress) {
   if (parsedAddress) {
     // In the address flow, only complete local PIN entries and address-shaped
     // input qualify. Unlabeled conversational replies can resemble a landmark.
-    const { fields, pinProvided } = parsedAddress;
+    const { fields, pinOnly } = parsedAddress;
     const markedAddress = addressLabel.test(raw) || fields.line1;
-    if (markedAddress || (pinProvided && /^[\p{Nd}\s-]+$/u.test(raw))) return { address: true };
+    if (markedAddress || pinOnly) return { address: true };
     if (intent) return { intent };
     return null;
   }

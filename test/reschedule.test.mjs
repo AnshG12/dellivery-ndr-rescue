@@ -627,6 +627,27 @@ test('ambiguous write survives a restart and resumes with original idempotency k
   assert.equal(new Set(mock.writes.map(write => write.operationKey)).size, 1);
 });
 
+test('an address PIN correction with a Hinglish suffix survives a Gemini timeout', async t => {
+  const mock = mockTms({ address: true, language: 'hinglish' });
+  const errors = [];
+  const agent = geminiAgent({ key: 'synthetic-model-secret', onUnavailable: reason => errors.push(reason), fetchImpl: async () => {
+    throw new DOMException('synthetic timeout', 'TimeoutError');
+  } });
+  const { request, store } = await listen(t, mock, {}, clock, agent);
+  const { data: opened } = await open(request);
+  const path = `${startPath}/${opened.conversation_id}/messages`;
+  await request(path, { text: 'House 42 Test Lane, near Test Park, pincode 40002' });
+  await request(path, { text: 'Sorry, 400021 hai' });
+  assert.equal(store.case(opened.conversation_id).pending_action, 'address');
+  assert.equal(store.addressDraft(opened.conversation_id).pincode, '400021');
+  assert.deepEqual(errors, ['timeout', 'timeout']);
+  assert.equal(mock.writes.length, 0);
+  await request(path, { text: 'Haan' });
+  await request(path, { text: 'Haan' });
+  assert.equal(mock.writes.length, 1);
+  assert.equal(JSON.parse(mock.writes[0].payload).pincode, '400021');
+});
+
 test('address eval rejects bad PINs, retains the other fields and updates once after confirmation', async t => {
   const mock = mockTms({ address: true, dropFirst: true });
   const { request, store } = await listen(t, mock);
