@@ -2,7 +2,7 @@
 
 Gemini-powered pilot agent for failed cash-on-delivery shipments. Dellivery’s TMS reports an NDR, the customer responds in a WhatsApp-style web chat, and Gemini interprets the problem and drafts a contextual reply. The app validates and writes the confirmed outcome back to the TMS. The ops desk can follow the timeline and take over.
 
-[Hosted pilot](https://dellivery-app-production.up.railway.app/) · [Ops console](https://dellivery-app-production.up.railway.app/ops)
+[Hosted pilot](https://dellivery-app-production.up.railway.app/) · [Ops console](https://dellivery-app-production.up.railway.app/ops) · [Submission checklist](docs/submission.md)
 
 ## Setup
 
@@ -71,7 +71,7 @@ The offline fixture replay uses the exact HTTP evaluation routes, a controllable
 
 The `--gemini` replay uses the production model adapter with the same mock TMS. Supply `GEMINI_API_KEY` in the secret environment. The model receives only the production adapter's minimized input. Online requests default to 4.2 seconds apart, configurable with `GEMINI_EVAL_INTERVAL_MS`. Successful decisions for byte-identical prompts can be reused within the run. Pass `--no-cache` to request a fresh decision on each eligible turn. Results report fresh and reused model decisions, fallback-assisted passes, provider failures, privacy-withheld turns, wrong proposals and unintended writes by language. If the provider repeatedly rejects calls for quota, the harness continues locally and counts how many model turns were skipped.
 
-Before contextual replies were introduced, the Gemini replay passed all 300 conversations. That included 242 cases with a Gemini decision, two fallback-assisted passes, and 56 passes handled entirely locally. Across 499 turns, the adapter used 101 fresh Gemini decisions and reused 152 from identical prompts. The 246 local turns included one provider rate-limit response and one turn withheld by the privacy filter. There were zero wrong proposals across 209 checks, zero unintended TMS writes, and zero turns skipped for quota. The command accepts `--watch=` with comma-separated fixture indices to record case outcomes without logging fixture text.
+The final release replay matched all 300 outcomes with Gemini enabled. Across 499 turns, the adapter used 15 fresh Gemini decisions, reused 65 from identical prompts, and handled 419 locally. Four provider calls returned HTTP 429. The harness skipped 170 provider calls for quota and continued through the same fallback used by the app. There were 172 fallback-assisted passes, zero wrong proposals across 209 checks and zero unintended TMS writes. The [submission checklist](docs/submission.md#verification-on-the-deployed-revision) records both the final replay and the earlier run with broader provider coverage. The command accepts `--watch=` with comma-separated fixture indices to record case outcomes without logging fixture text.
 
 The synthetic suite scores completed actions separately from wrong proposals, unintended writes and provider failures. Run `node scripts/eval-unseen.mjs --gemini` with the private key on stdin or in `GEMINI_API_KEY` to run the 24-case comparison. Use `node scripts/eval-unseen.mjs --fixtures=scripts/fixtures/verification.json --gemini` for 16 additional cases across English, Hinglish, Hindi and Tamil. The additional cases also check PIN recovery, language switching, stale consent and retries after a lost write response. Running without `--gemini` measures the offline rules baseline.
 
